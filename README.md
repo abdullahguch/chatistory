@@ -351,8 +351,33 @@ Cross-platform installers are built by
     (`extension/dist`).
 - Tag builds create a **draft GitHub Release** with all installers and the extension zip attached.
   Manual runs upload the same files as workflow artifacts.
-- macOS builds are unsigned unless signing secrets are configured; add Apple/Windows code-signing
-  credentials to repository secrets before publishing to end users.
+- macOS builds are unsigned unless signing secrets are configured. Add
+  `APPLE_CERTIFICATE` (base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`
+  (`Developer ID Application: …`), `APPLE_ID`, `APPLE_PASSWORD` (app-specific password) and
+  `APPLE_TEAM_ID` to the repository secrets to enable Developer ID signing and notarization;
+  `KEYCHAIN_PASSWORD` may be any random string. Without them the DMG is still usable after the
+  one-time Gatekeeper bypass below.
+
+### macOS: “Apple could not verify …” when opening an unsigned build
+
+Released DMGs are not notarized yet, so macOS quarantines the app after download. The app is
+safe to run; macOS is only asking you to confirm the first launch manually.
+
+1. Open the DMG and drag **Chatistory** into **Applications**.
+2. Try to open Chatistory once and dismiss the warning (**Done**).
+3. Open **System Settings → Privacy & Security**, scroll to the **Security** section and click
+   **Open Anyway** next to the Chatistory message, then confirm with Touch ID / your password.
+4. Launch Chatistory again and choose **Open** in the final confirmation.
+
+On macOS 14 and earlier you can instead right-click (Control-click) the app and choose **Open**.
+From a terminal, removing the quarantine flag works as well:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Chatistory.app
+open /Applications/Chatistory.app
+```
+
+Future releases that are signed with a Developer ID and notarized will open without this step.
 
 ---
 
