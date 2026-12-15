@@ -3,7 +3,9 @@ export type Platform =
   | 'claude'
   | 'gemini'
   | 'grok'
+  | 'deepseek'
   | 'opencode'
+  | 'codex'
   | 'claude_code'
   | 'cursor'
   | 'local_llm';

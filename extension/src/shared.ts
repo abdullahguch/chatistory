@@ -3,7 +3,13 @@ import type { Platform } from "@chatistory/shared";
 export const DEFAULT_PORT = 47821;
 export const EXTENSION_VERSION = "0.1.0";
 
-export const SUPPORTED_PLATFORMS = ["chatgpt", "claude", "gemini", "grok"] as const;
+export const SUPPORTED_PLATFORMS = [
+  "chatgpt",
+  "claude",
+  "gemini",
+  "grok",
+  "deepseek",
+] as const;
 export type ExtensionPlatform = (typeof SUPPORTED_PLATFORMS)[number];
 
 export interface BridgeSettings {
@@ -91,6 +97,7 @@ export function platformFromUrl(rawUrl: string | undefined | null): ExtensionPla
   if (host === "claude.ai") return "claude";
   if (host === "gemini.google.com") return "gemini";
   if (host === "grok.com" || host === "www.grok.com") return "grok";
+  if (host === "chat.deepseek.com" || host === "deepseek.com") return "deepseek";
   if ((host === "x.com" || host === "twitter.com") && parsed.pathname.startsWith("/i/grok")) {
     return "grok";
   }
@@ -114,6 +121,8 @@ export function platformDisplayName(platform: string | null | undefined): string
       return "Gemini";
     case "grok":
       return "Grok";
+    case "deepseek":
+      return "DeepSeek";
     case "opencode":
       return "OpenCode";
     case "claude_code":

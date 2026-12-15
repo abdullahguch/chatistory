@@ -1,7 +1,7 @@
 # Browser Extension Bridge
 
-The Chatistory browser extension captures ChatGPT, Claude, Gemini and Grok
-conversations and writes them to the local vault through the loopback-only
+The Chatistory browser extension captures ChatGPT, Claude, Gemini, Grok and
+DeepSeek conversations and writes them to the local vault through the loopback-only
 ingest bridge. It never contacts any server other than `127.0.0.1`.
 
 ## Build and load
@@ -64,6 +64,7 @@ Adapters live in `extension/src/content/adapters/`:
 | Claude | `GET /api/organizations/.../chat_conversations/<id>` | `chat_messages[]`, `thinking` → `thinking_markdown`, `tool_use`/`tool_result` blocks, attachments with extracted text |
 | Gemini | `POST .../batchexecute`, `BardChatUi/data` | XSSI/`wrb.fr` decoding, `c_...`/`r_...` IDs, generated image URLs, prompt extraction from `f.req` |
 | Grok | `/rest/app-chat/conversations/**`, `add_response` | Full conversation trees and NDJSON streaming chunks, response ID merging, generated images, file attachments, prompt synthesis from request body |
+| DeepSeek | `GET /api/v0/chat/history_messages?chat_session_id=...` | `biz_data` unwrapping, `REQUEST`/`RESPONSE`/`THINK`/`FILE`/`SEARCH` fragments, numeric `parent_id` branches, attachment references, `.ds-markdown` DOM fallback |
 
 Malformed entries are skipped per payload; one bad record or a provider format
 change never crashes the page or ingestion pipeline.
@@ -92,8 +93,8 @@ capture time.
 
 ## Popup
 
-- Detects the active tab platform (ChatGPT, Claude, Gemini, Grok; supports
-  `grok.com` and `x.com/i/grok`).
+- Detects the active tab platform (ChatGPT, Claude, Gemini, Grok, DeepSeek; supports
+  `grok.com`, `x.com/i/grok` and `chat.deepseek.com`).
 - Configures port (default `47821`), bearer token, and automatic-capture toggle.
 - **Test connection** proves the loopback bridge and token work and reports
   whether a vault is open.
@@ -114,7 +115,7 @@ asset references so the vault keeps the association.
 
 - `host_permissions` is limited to `http://127.0.0.1/*`; no remote origin is
   requested.
-- Content scripts only run on the four supported AI platforms listed in
+- Content scripts only run on the five supported AI platforms listed in
   `manifest.json`.
 - Captured payloads and the bearer token stay in `chrome.storage.local` on the
   local browser profile; payloads are sent only to the loopback ingest bridge.

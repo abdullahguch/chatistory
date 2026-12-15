@@ -1,7 +1,8 @@
 //! Default locations of local AI tool session stores.
 //!
 //! Environment overrides (`OPENCODE_DATA_DIR`, `XDG_DATA_HOME`,
-//! `CLAUDE_CONFIG_DIR`) let tests and power users relocate the stores.
+//! `CLAUDE_CONFIG_DIR`, `CODEX_HOME`) let tests and power users relocate the
+//! stores.
 
 use std::path::PathBuf;
 
@@ -13,6 +14,8 @@ pub struct WatcherRoots {
     pub opencode: Option<PathBuf>,
     /// Claude Code `projects` directory containing `**/*.jsonl` session logs.
     pub claude_code: Option<PathBuf>,
+    /// Codex CLI `sessions` directory containing `**/rollout-*.jsonl` logs.
+    pub codex: Option<PathBuf>,
 }
 
 impl WatcherRoots {
@@ -21,6 +24,7 @@ impl WatcherRoots {
         Self {
             opencode: default_opencode_root(),
             claude_code: default_claude_code_root(),
+            codex: default_codex_root(),
         }
     }
 
@@ -29,7 +33,14 @@ impl WatcherRoots {
         Self {
             opencode,
             claude_code,
+            codex: None,
         }
+    }
+
+    /// Attach an explicit Codex sessions root.
+    pub fn with_codex(mut self, codex: Option<PathBuf>) -> Self {
+        self.codex = codex;
+        self
     }
 }
 
@@ -82,6 +93,17 @@ fn default_claude_code_root() -> Option<PathBuf> {
     home_dir().map(|home| home.join(".claude/projects"))
 }
 
+fn default_codex_root() -> Option<PathBuf> {
+    if let Some(home) = non_empty_env("CODEX_HOME") {
+        if home.file_name().and_then(|name| name.to_str()) == Some("sessions") {
+            return Some(home);
+        }
+        return Some(home.join("sessions"));
+    }
+
+    home_dir().map(|home| home.join(".codex/sessions"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,11 +113,13 @@ mod tests {
         let roots = WatcherRoots::custom(
             Some(PathBuf::from("/tmp/opencode")),
             Some(PathBuf::from("/tmp/claude/projects")),
-        );
+        )
+        .with_codex(Some(PathBuf::from("/tmp/codex/sessions")));
         assert_eq!(roots.opencode, Some(PathBuf::from("/tmp/opencode")));
         assert_eq!(
             roots.claude_code,
             Some(PathBuf::from("/tmp/claude/projects"))
         );
+        assert_eq!(roots.codex, Some(PathBuf::from("/tmp/codex/sessions")));
     }
 }

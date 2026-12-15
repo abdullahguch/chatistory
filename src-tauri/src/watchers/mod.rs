@@ -1,7 +1,7 @@
 //! Native file-system watchers for local AI coding tools.
 //!
-//! Each adapter is isolated: OpenCode session stores and Claude Code JSONL
-//! session logs are watched with the `notify` crate, debounced, and normalized
+//! Each adapter is isolated: OpenCode session stores, Claude Code JSONL logs and
+//! Codex CLI rollout logs are watched with the `notify` crate, debounced, and normalized
 //! into [`crate::ingest::IngestConversationPayload`] values. A parse error in one
 //! session is recorded in the watcher status and never stops the watcher.
 //!
@@ -9,6 +9,7 @@
 //! so events are never ingested into the wrong vault.
 
 pub mod claude_code;
+pub mod codex;
 pub mod opencode;
 mod paths;
 
@@ -78,15 +79,21 @@ pub struct WatcherStatusReport {
 enum AdapterKind {
     OpenCode,
     ClaudeCode,
+    Codex,
 }
 
 impl AdapterKind {
-    const ALL: [AdapterKind; 2] = [AdapterKind::OpenCode, AdapterKind::ClaudeCode];
+    const ALL: [AdapterKind; 3] = [
+        AdapterKind::OpenCode,
+        AdapterKind::ClaudeCode,
+        AdapterKind::Codex,
+    ];
 
     fn name(self) -> &'static str {
         match self {
             Self::OpenCode => "opencode",
             Self::ClaudeCode => "claude_code",
+            Self::Codex => "codex",
         }
     }
 
@@ -94,6 +101,7 @@ impl AdapterKind {
         match self {
             Self::OpenCode => roots.opencode.clone(),
             Self::ClaudeCode => roots.claude_code.clone(),
+            Self::Codex => roots.codex.clone(),
         }
     }
 
@@ -101,6 +109,7 @@ impl AdapterKind {
         match self {
             Self::OpenCode => opencode::is_relevant(root, path),
             Self::ClaudeCode => claude_code::is_relevant(root, path),
+            Self::Codex => codex::is_relevant(root, path),
         }
     }
 
@@ -108,6 +117,7 @@ impl AdapterKind {
         match self {
             Self::OpenCode => opencode::scan_root(vault, root),
             Self::ClaudeCode => claude_code::scan_root(vault, root),
+            Self::Codex => codex::scan_root(vault, root),
         }
     }
 
@@ -115,6 +125,7 @@ impl AdapterKind {
         match self {
             Self::OpenCode => opencode::ingest_file(vault, root, path),
             Self::ClaudeCode => claude_code::ingest_file(vault, root, path),
+            Self::Codex => codex::ingest_file(vault, root, path),
         }
     }
 }
@@ -478,6 +489,7 @@ mod tests {
     fn adapters_report_stable_names() {
         assert_eq!(AdapterKind::OpenCode.name(), "opencode");
         assert_eq!(AdapterKind::ClaudeCode.name(), "claude_code");
+        assert_eq!(AdapterKind::Codex.name(), "codex");
     }
 
     #[test]

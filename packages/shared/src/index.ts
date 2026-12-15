@@ -14,8 +14,10 @@ export const PLATFORMS: readonly Platform[] = [
   "claude",
   "gemini",
   "grok",
+  "deepseek",
   "opencode",
   "claude_code",
+  "codex",
   "cursor",
   "local_llm",
 ] as const;

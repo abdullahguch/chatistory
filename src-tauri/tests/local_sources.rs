@@ -9,7 +9,7 @@ use chatistory_lib::importers::{import_export, ImportReport};
 use chatistory_lib::ingest::Platform;
 use chatistory_lib::vault::{Vault, VaultHandle};
 use chatistory_lib::watchers::{
-    claude_code, opencode, WatcherManager, WatcherRoots, WatcherStatusReport,
+    claude_code, codex, opencode, WatcherManager, WatcherRoots, WatcherStatusReport,
 };
 
 fn fixture_root(name: &str) -> PathBuf {
@@ -373,6 +373,170 @@ fn claude_code_stores_base64_image_assets() {
 }
 
 // ---------------------------------------------------------------------------
+// Codex CLI watcher adapter
+// ---------------------------------------------------------------------------
+
+#[test]
+fn codex_fixture_imports_messages_tools_thinking_and_images() {
+    let (_directory, vault) = temp_vault();
+    let root = fixture_root("codex/sessions");
+    let scan = codex::scan_root(&vault, &root);
+
+    assert!(scan.errors.is_empty(), "errors: {:?}", scan.errors);
+    assert_eq!(scan.conversations, 1);
+
+    let conversations = conversation_platforms_and_sources(vault.db());
+    assert_eq!(
+        conversations,
+        vec![(
+            "codex".to_string(),
+            "desktop_watcher".to_string(),
+            "codex-session-1".to_string()
+        )]
+    );
+
+    let messages = messages_by_external_id(vault.db());
+    assert_eq!(messages.len(), 7);
+    assert!(messages
+        .values()
+        .any(|text| text.contains("Why does the build fail?")));
+
+    // The injected environment context is stored as a system message.
+    let roles = roles_by_external_id(vault.db());
+    assert_eq!(
+        roles
+            .values()
+            .filter(|role| role.as_str() == "system")
+            .count(),
+        1
+    );
+
+    let call_id = messages
+        .iter()
+        .find(|(_, text)| text.contains("**Tool call: shell**"))
+        .map(|(id, _)| id.clone())
+        .expect("tool call message");
+    assert!(messages[&call_id].contains("\"cargo\""));
+
+    let output_id = messages
+        .iter()
+        .find(|(_, text)| text.contains("could not compile"))
+        .map(|(id, _)| id.clone())
+        .expect("tool output message");
+    // JSON-serialized Codex tool output is unwrapped instead of double-encoded.
+    assert!(!messages[&output_id].contains("exit_code"));
+    assert_eq!(roles[&output_id], "tool");
+
+    let assistant_id = messages
+        .iter()
+        .find(|(_, text)| text.contains("missing a semicolon"))
+        .map(|(id, _)| id.clone())
+        .expect("assistant message");
+    assert_eq!(roles[&assistant_id], "assistant");
+    assert_eq!(
+        thinking_for(vault.db(), &assistant_id).as_deref(),
+        Some("Check the build log.")
+    );
+
+    let parents = parents_by_external_id(vault.db());
+    assert_eq!(parents[&assistant_id].as_deref(), Some(output_id.as_str()));
+    assert_eq!(
+        parents.values().filter(|parent| parent.is_none()).count(),
+        1
+    );
+
+    let model_slug: Option<String> = vault
+        .db()
+        .with_connection(|conn| {
+            Ok(conn.query_row("SELECT model_slug FROM conversations", [], |row| row.get(0))?)
+        })
+        .unwrap();
+    assert_eq!(model_slug.as_deref(), Some("gpt-5-codex"));
+
+    let title: String = vault
+        .db()
+        .with_connection(|conn| {
+            Ok(conn.query_row("SELECT title FROM conversations", [], |row| row.get(0))?)
+        })
+        .unwrap();
+    assert_eq!(title, "Why does the build fail?");
+
+    // The inline data-URL screenshot from the later user turn is stored.
+    let assets = asset_rows(vault.db());
+    assert_eq!(assets.len(), 1);
+    assert_eq!(assets[0].2, "completed");
+    assert!(assets[0].0.starts_with("assets/codex/"));
+    let stored_path = vault.root().join(&assets[0].0);
+    assert_eq!(fs::read(stored_path).unwrap(), b"hello screenshot");
+
+    // Rescanning is idempotent.
+    let again = codex::scan_root(&vault, &root);
+    assert_eq!(again.conversations, 1);
+    let stats = vault.db().stats().unwrap();
+    assert_eq!(stats.conversations, 1);
+    assert_eq!(stats.messages, 7);
+}
+
+#[test]
+fn codex_isolates_malformed_lines_and_falls_back_to_event_messages() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let root = directory.path().join("sessions");
+    let day = root.join("2026/01/02");
+    fs::create_dir_all(&day).unwrap();
+
+    fs::write(day.join("rollout-bad.jsonl"), "not-json\n{}\n").unwrap();
+
+    let fallback = [
+        serde_json::json!({
+            "timestamp": "2026-01-03T09:00:00Z",
+            "type": "session_meta",
+            "payload": { "id": "legacy-session", "cwd": "/Users/demo/legacy" }
+        }),
+        serde_json::json!({
+            "timestamp": "2026-01-03T09:00:01Z",
+            "type": "event_msg",
+            "payload": { "type": "user_message", "message": "Legacy prompt" }
+        }),
+        serde_json::json!({
+            "timestamp": "2026-01-03T09:00:02Z",
+            "type": "event_msg",
+            "payload": { "type": "agent_reasoning", "text": "Legacy reasoning." }
+        }),
+        serde_json::json!({
+            "timestamp": "2026-01-03T09:00:03Z",
+            "type": "event_msg",
+            "payload": { "type": "agent_message", "message": "Legacy answer" }
+        }),
+    ];
+    let mut contents = String::new();
+    for line in fallback {
+        contents.push_str(&serde_json::to_string(&line).unwrap());
+        contents.push('\n');
+    }
+    fs::write(day.join("rollout-legacy.jsonl"), contents).unwrap();
+
+    let (_vault_dir, vault) = temp_vault();
+    let scan = codex::scan_root(&vault, &root);
+    assert_eq!(scan.conversations, 1);
+    assert_eq!(scan.errors.len(), 1, "errors: {:?}", scan.errors);
+
+    let messages = messages_by_external_id(vault.db());
+    assert_eq!(messages.len(), 2);
+    assert!(messages.values().any(|text| text == "Legacy prompt"));
+    assert!(messages.values().any(|text| text == "Legacy answer"));
+
+    let assistant_id = messages
+        .iter()
+        .find(|(_, text)| text.as_str() == "Legacy answer")
+        .map(|(id, _)| id.clone())
+        .unwrap();
+    assert_eq!(
+        thinking_for(vault.db(), &assistant_id).as_deref(),
+        Some("Legacy reasoning.")
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Real notify watcher manager
 // ---------------------------------------------------------------------------
 
@@ -381,28 +545,29 @@ fn watcher_manager_scans_on_start_and_picks_up_new_files() {
     let directory = tempfile::tempdir().expect("temp dir");
     let opencode_root = directory.path().join("opencode");
     let claude_root = directory.path().join("claude/projects");
+    let codex_root = directory.path().join("codex/sessions");
     copy_dir(&fixture_root("opencode"), &opencode_root);
+    copy_dir(&fixture_root("codex/sessions"), &codex_root);
     fs::create_dir_all(&claude_root).unwrap();
 
     let vault = Vault::create(directory.path().join("vault")).expect("create vault");
     let handle = VaultHandle::new();
     handle.replace(vault).expect("install vault");
 
-    let manager = WatcherManager::start(
-        handle.clone(),
-        WatcherRoots::custom(Some(opencode_root.clone()), Some(claude_root.clone())),
-    );
+    let roots = || {
+        WatcherRoots::custom(Some(opencode_root.clone()), Some(claude_root.clone()))
+            .with_codex(Some(codex_root.clone()))
+    };
+
+    let manager = WatcherManager::start(handle.clone(), roots());
 
     let initial = wait_for(Duration::from_secs(8), || {
         handle
-            .with_vault(|vault| Ok(vault.db().stats()?.conversations >= 2))
+            .with_vault(|vault| Ok(vault.db().stats()?.conversations >= 3))
             .unwrap_or(false)
     });
     if !initial {
-        let probe = WatcherManager::start(
-            handle.clone(),
-            WatcherRoots::custom(Some(opencode_root.clone()), Some(claude_root.clone())),
-        );
+        let probe = WatcherManager::start(handle.clone(), roots());
         let status = WatcherStatusReport {
             watchers: probe.status(),
             error: None,
@@ -414,7 +579,7 @@ fn watcher_manager_scans_on_start_and_picks_up_new_files() {
     }
 
     let status = manager.status();
-    assert_eq!(status.len(), 2);
+    assert_eq!(status.len(), 3);
     assert!(status.iter().all(|watcher| watcher.running));
 
     // Add a brand-new Claude Code session while the watcher is live.
@@ -430,7 +595,7 @@ fn watcher_manager_scans_on_start_and_picks_up_new_files() {
 
     let picked_up = wait_for(Duration::from_secs(8), || {
         handle
-            .with_vault(|vault| Ok(vault.db().stats()?.conversations >= 3))
+            .with_vault(|vault| Ok(vault.db().stats()?.conversations >= 4))
             .unwrap_or(false)
     });
     assert!(picked_up, "live JSONL session was not ingested");
@@ -471,13 +636,13 @@ fn watcher_manager_scans_on_start_and_picks_up_new_files() {
     );
 
     let stats = handle.with_vault(|vault| vault.db().stats()).unwrap();
-    assert_eq!(stats.conversations, 3);
-    assert_eq!(stats.assets, 1);
+    assert_eq!(stats.conversations, 4);
+    assert_eq!(stats.assets, 2);
 
     manager.stop();
 
     let stopped = handle.with_vault(|vault| vault.db().stats()).unwrap();
-    assert_eq!(stopped.conversations, 3);
+    assert_eq!(stopped.conversations, 4);
 }
 
 #[test]
@@ -492,7 +657,7 @@ fn watcher_manager_reports_missing_roots_and_stops_cleanly() {
         WatcherRoots::custom(Some(directory.path().join("missing-opencode")), None),
     );
     let status = manager.status();
-    assert_eq!(status.len(), 2);
+    assert_eq!(status.len(), 3);
     assert!(status
         .iter()
         .all(|watcher| !watcher.running && watcher.last_error.is_some()));

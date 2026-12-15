@@ -25,6 +25,7 @@ interface LocalSourcesPanelProps {
 const ADAPTER_LABELS: Record<string, string> = {
   opencode: "OpenCode",
   claude_code: "Claude Code",
+  codex: "Codex CLI",
 };
 
 const PLATFORMS = [
@@ -72,9 +73,9 @@ export function LocalSourcesPanel({
             Local sources
           </h2>
           <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-400">
-            Live file watchers ingest OpenCode and Claude Code sessions as they change.
-            Bulk import ChatGPT, Claude and Gemini Takeout archives without uploading
-            anything off this machine.
+            Live file watchers ingest OpenCode, Claude Code and Codex CLI sessions as
+            they change. Bulk import ChatGPT, Claude and Gemini Takeout archives
+            without uploading anything off this machine.
           </p>
         </div>
         <div className="flex items-center gap-2">

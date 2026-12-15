@@ -13,6 +13,7 @@ const PLATFORM_PATTERNS: Partial<Record<Platform, RegExp[]>> = {
     /\/grok\/add_response\.json/i,
     /\/grok\/conversation/i,
   ],
+  deepseek: [/^\/api\/v0\/chat\/history_messages/],
 };
 
 interface HookState {

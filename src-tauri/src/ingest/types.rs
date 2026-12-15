@@ -13,8 +13,10 @@ pub enum Platform {
     Claude,
     Gemini,
     Grok,
+    Deepseek,
     Opencode,
     ClaudeCode,
+    Codex,
     Cursor,
     LocalLlm,
 }
@@ -26,8 +28,10 @@ impl Platform {
             Self::Claude => "claude",
             Self::Gemini => "gemini",
             Self::Grok => "grok",
+            Self::Deepseek => "deepseek",
             Self::Opencode => "opencode",
             Self::ClaudeCode => "claude_code",
+            Self::Codex => "codex",
             Self::Cursor => "cursor",
             Self::LocalLlm => "local_llm",
         }

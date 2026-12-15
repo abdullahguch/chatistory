@@ -3,6 +3,8 @@ const PLATFORM_LABELS: Record<string, string> = {
   claude: "Claude",
   gemini: "Gemini",
   grok: "Grok",
+  deepseek: "DeepSeek",
+  codex: "Codex",
   opencode: "OpenCode",
   claude_code: "Claude Code",
   cursor: "Cursor",

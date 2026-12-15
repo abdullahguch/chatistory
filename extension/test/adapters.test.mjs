@@ -345,6 +345,166 @@ test("grok rejects malformed streaming bodies", () => {
   assert.deepEqual(adapters.grokAdapter.parseNetwork(url, "garbage", "application/json"), []);
 });
 
+test("deepseek normalizes history_messages with branches, thinking and attachments", () => {
+  const raw = {
+    code: 0,
+    msg: "",
+    data: {
+      biz_data: {
+        chat_session: {
+          id: "ds-session-1",
+          title: "DeepSeek test",
+          inserted_at: "2026-02-01T10:00:00.000Z",
+          updated_at: "2026-02-01T10:05:00.000Z",
+        },
+        chat_messages: [
+          {
+            id: 1,
+            parent_id: null,
+            role: "USER",
+            inserted_at: "2026-02-01T10:00:01.000Z",
+            fragments: [
+              { type: "REQUEST", content: "Summarize this report" },
+              {
+                type: "FILE",
+                files: [
+                  {
+                    id: "file-1",
+                    file_name: "report.pdf",
+                    file_size: 1024,
+                    is_image: false,
+                    url: "https://cdn.deepseek.com/report.pdf",
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            id: 2,
+            parent_id: 1,
+            role: "ASSISTANT",
+            inserted_at: "2026-02-01T10:00:02.000Z",
+            fragments: [
+              { type: "THINK", content: "Read the PDF first." },
+              { type: "RESPONSE", content: "The report covers Q3." },
+              {
+                type: "SEARCH",
+                results: [
+                  { title: "Source", url: "https://example.com/source" },
+                ],
+              },
+            ],
+          },
+          {
+            id: 3,
+            parent_id: 1,
+            role: "ASSISTANT",
+            inserted_at: "2026-02-01T10:00:03.000Z",
+            fragments: [
+              { type: "RESPONSE", content: "Regenerated answer." },
+              {
+                type: "FILE",
+                files: [
+                  {
+                    id: "file-2",
+                    file_name: "chart.png",
+                    is_image: true,
+                    url: "https://cdn.deepseek.com/chart.png",
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    },
+  };
+
+  const url = new URL(
+    "https://chat.deepseek.com/api/v0/chat/history_messages?chat_session_id=ds-session-1",
+  );
+  assert.equal(adapters.deepseekAdapter.matchesNetwork(url, "GET"), true);
+  assert.equal(adapters.deepseekAdapter.matchesNetwork(url, "DELETE"), false);
+
+  const payloads = adapters.deepseekAdapter.parseNetwork(
+    url,
+    JSON.stringify(raw),
+    "application/json",
+  );
+  assert.equal(payloads.length, 1);
+  const payload = payloads[0];
+  assert.equal(payload.platform, "deepseek");
+  assert.equal(payload.external_id, "ds-session-1");
+  assert.equal(payload.title, "DeepSeek test");
+  assert.equal(payload.created_at, 1769940000000);
+  assert.equal(payload.messages.length, 3);
+
+  const request = payload.messages.find((message) => message.external_message_id === "1");
+  const answer = payload.messages.find((message) => message.external_message_id === "2");
+  const regenerated = payload.messages.find((message) => message.external_message_id === "3");
+  assert.equal(request.role, "user");
+  assert.equal(request.external_parent_id, null);
+  assert.equal(request.content_markdown, "Summarize this report");
+  assert.equal(request.assets.length, 1);
+  assert.equal(request.assets[0].source_url, "https://cdn.deepseek.com/report.pdf");
+  assert.equal(request.assets[0].asset_type, "document");
+
+  assert.equal(answer.role, "assistant");
+  assert.equal(answer.external_parent_id, "1");
+  assert.equal(answer.thinking_markdown, "Read the PDF first.");
+  assert.match(answer.content_markdown, /The report covers Q3\./);
+  assert.match(answer.content_markdown, /\[Source\]\(https:\/\/example.com\/source\)/);
+
+  // Regenerated answers stay siblings, preserving the branch.
+  assert.equal(regenerated.external_parent_id, "1");
+  assert.equal(regenerated.assets.length, 1);
+  assert.equal(regenerated.assets[0].asset_type, "image");
+});
+
+test("deepseek accepts a bare biz_data body and infers roles from fragments", () => {
+  const raw = {
+    chat_session: { id: "ds-2", title: "" },
+    chat_messages: [
+      {
+        id: "m1",
+        fragments: [{ type: "REQUEST", content: "Hello" }],
+      },
+      {
+        id: "m2",
+        parent_id: "m1",
+        fragments: [{ type: "RESPONSE", content: "Hi there" }],
+      },
+    ],
+  };
+  const url = new URL(
+    "https://chat.deepseek.com/api/v0/chat/history_messages?chat_session_id=ds-2",
+  );
+  const payloads = adapters.deepseekAdapter.parseNetwork(
+    url,
+    JSON.stringify(raw),
+    "application/json",
+  );
+  assert.equal(payloads.length, 1);
+  assert.equal(payloads[0].messages.length, 2);
+  assert.equal(payloads[0].messages[0].role, "user");
+  assert.equal(payloads[0].messages[1].role, "assistant");
+  assert.equal(payloads[0].messages[1].external_parent_id, "m1");
+  assert.equal(payloads[0].title, "Hello");
+});
+
+test("deepseek rejects malformed or message-less bodies", () => {
+  const url = new URL("https://chat.deepseek.com/api/v0/chat/history_messages");
+  assert.deepEqual(adapters.deepseekAdapter.parseNetwork(url, "not json", "application/json"), []);
+  assert.deepEqual(
+    adapters.deepseekAdapter.parseNetwork(
+      url,
+      JSON.stringify({ code: 0, data: { biz_data: { chat_messages: [] } } }),
+      "application/json",
+    ),
+    [],
+  );
+});
+
 test("gemini decodes batchexecute responses, prompt and generated images", () => {
   const inner = [
     [
@@ -417,4 +577,5 @@ test("all adapters ignore unrelated URLs", () => {
   assert.equal(adapters.claudeAdapter.matchesNetwork(url, "GET"), false);
   assert.equal(adapters.geminiAdapter.matchesNetwork(url, "POST"), false);
   assert.equal(adapters.grokAdapter.matchesNetwork(url, "POST"), false);
+  assert.equal(adapters.deepseekAdapter.matchesNetwork(url, "GET"), false);
 });

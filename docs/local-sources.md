@@ -13,12 +13,13 @@ stopped by `vault_close` / the Tauri `RunEvent::Exit` hook.
 | --- | --- | --- | --- |
 | `opencode` | macOS: `~/Library/Application Support/opencode` (if present), else `$XDG_DATA_HOME/opencode` / `~/.local/share/opencode` | `OPENCODE_DATA_DIR`, `XDG_DATA_HOME` | `desktop_watcher` |
 | `claude_code` | `~/.claude/projects` | `CLAUDE_CONFIG_DIR` (root or its parent) | `desktop_watcher` |
+| `codex` | `~/.codex/sessions` | `CODEX_HOME` (root or its `sessions` directory) | `desktop_watcher` |
 
 Behaviour:
 
 - Each adapter owns one `notify::RecommendedWatcher` and one worker thread. Events are
   filtered to relevant files (`storage/{session,message,part}/**/*.json` for OpenCode,
-  `**/*.jsonl` for Claude Code).
+  `**/*.jsonl` for Claude Code and Codex).
 - Changes are debounced (~350 ms) and collapsed to one re-ingest per affected session/file,
   so editing an OpenCode part file re-reads the complete session tree.
 - On attach, the worker performs a full initial scan of the root, then processes live events.
@@ -42,6 +43,16 @@ Behaviour:
   `thinking` blocks become `thinking_markdown`, `tool_use`/`tool_result` become fenced Markdown,
   base64 image blocks are stored as assets, and `summary` lines choose the conversation title.
   Streaming lines sharing a `uuid` replace earlier snapshots.
+- **Codex CLI**: rollout logs are read line by line. `session_meta` supplies `external_id`
+  (`payload.id`), `workspace_path` (`cwd`), originator and CLI version; `turn_context` supplies
+  `model_slug`. `response_item` lines become messages in log order: `message` (roles
+  `user`/`assistant`/`system`/`developer`), `reasoning` summaries and content
+  (`thinking_markdown` of the next assistant message), `function_call`/`local_shell_call` and
+  their outputs (rendered as `tool` messages with fenced JSON/text), and
+  `image_generation_call` results. Inline `data:` image/audio content is stored as vault assets;
+  remote URLs are recorded for immediate download. Environment/user instruction context is kept
+  as a `system` message, and rollouts that only contain `event_msg` user/agent messages are read
+  as a fallback. Each message is linked to the previous line to preserve reading order.
 
 ## 2. Bulk importers
 

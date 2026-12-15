@@ -58,6 +58,17 @@
       "matches": ["https://grok.com/*", "https://x.com/i/grok*"],
       "js": ["content/grok.js"],
       "run_at": "document_start"
+    },
+    {
+      "matches": ["https://chat.deepseek.com/*"],
+      "js": ["content/deepseek-main.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://chat.deepseek.com/*"],
+      "js": ["content/deepseek.js"],
+      "run_at": "document_start"
     }
   ]
 }

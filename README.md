@@ -22,9 +22,10 @@
 </p>
 
 <p align="center">
-  Chatistory captures conversations from <strong>ChatGPT, Claude, Gemini, Grok, OpenCode and
-  Claude Code</strong> into a single portable SQLite vault on your machine — with branch-aware
-  reading, full-text search, media preservation and zero cloud telemetry.
+  Chatistory captures conversations from <strong>ChatGPT, Claude, Gemini, Grok, DeepSeek,
+  OpenCode, Claude Code and Codex CLI</strong> into a single portable SQLite vault on your
+  machine — with branch-aware reading, full-text search, media preservation and zero cloud
+  telemetry.
 </p>
 
 - **100% local** — no cloud sync, no telemetry; listeners bind to `127.0.0.1` only.
@@ -71,8 +72,8 @@ npm run build:extension    # outputs extension/dist
 
 ### Capture sources
 
-- **Browser extension** — ChatGPT, Claude, Gemini and Grok (network interception + DOM fallback).
-- **Native file watchers** — OpenCode and Claude Code sessions, updated live.
+- **Browser extension** — ChatGPT, Claude, Gemini, Grok and DeepSeek (network interception + DOM fallback).
+- **Native file watchers** — OpenCode, Claude Code and Codex CLI sessions, updated live.
 - **Bulk importers** — ChatGPT, Claude and Gemini Takeout archives.
 
 ---
@@ -96,7 +97,7 @@ npm run build:extension    # outputs extension/dist
 │       ├── db/               # SQLite migrations, FTS5 search, reader queries
 │       ├── ingest/           # Canonical ingestion pipeline, validation, asset downloader
 │       ├── server/           # Loopback-only HTTP ingest bridge (axum)
-│       ├── watchers/         # Native file watchers (OpenCode, Claude Code)
+│       ├── watchers/         # Native file watchers (OpenCode, Claude Code, Codex CLI)
 │       └── importers/        # Bulk archive importers (ChatGPT, Claude, Gemini Takeout)
 ├── extension/                # Manifest V3 browser extension (TypeScript + esbuild)
 │   ├── src/
@@ -190,6 +191,11 @@ Full request/response reference: [`docs/ingest-api.md`](docs/ingest-api.md).
     `uuid`/`parentUuid` branches, lifts `thinking` blocks into `thinking_markdown`, renders
     `tool_use`/`tool_result` blocks, resolves `summary` titles and stores base64 images in the
     vault.
+  - **Codex CLI** — tails `~/.codex/sessions` (or `$CODEX_HOME/sessions`) `**/rollout-*.jsonl`
+    logs: `response_item` messages, reasoning summaries (`summary_text` /
+    `reasoning_text`), `function_call`/`function_call_output` tool blocks, inline data-URL
+    screenshots and the session `cwd`/model. Injected environment context is stored as a system
+    message, and older event-only rollouts are read from `event_msg` lines.
 - **Bulk importers** (`src-tauri/src/importers/`) — every archive passes through the idempotent
   `process_payload` pipeline and records a per-run `ImportReport` (conversation, message, asset and
   skip counters plus a capped error list). Malformed entries are isolated.
@@ -252,6 +258,9 @@ details: [`docs/browser-extension.md`](docs/browser-extension.md).
     and prompt extraction from `f.req`.
   - **Grok** — full conversation JSON plus NDJSON/streaming chunks, response merging, generated
     images, file attachments and synthesized request prompts.
+  - **DeepSeek** — `history_messages` responses: `REQUEST`/`RESPONSE` fragments, `THINK`
+    reasoning, `SEARCH` result links, `FILE` attachments and native `parent_id` branch links;
+    DOM fallback pairs each `.ds-markdown` answer with its prompt.
   - Every adapter also exposes a **DOM fallback** used by the popup's *Capture conversation*
     button; malformed payloads are ignored and never crash the pipeline.
 - **Service worker** (`extension/src/background.ts`) — validates payloads, deduplicates repeat
@@ -334,9 +343,9 @@ bridge card instead of crashing.
 | `src-tauri/tests/ingest_pipeline.rs` | Idempotency, branching trees and forward parents |
 | `src-tauri/tests/vault_lifecycle.rs` | Vault creation, validation and portability guards |
 | `src-tauri/tests/ingest_server.rs` | Loopback HTTP auth, CORS preflight, no-vault handling, idempotent ingestion, inline assets, source-URL downloads and SHA-256 upload deduplication |
-| `src-tauri/tests/local_sources.rs` | OpenCode/Claude Code adapter fixtures, real `notify` watcher pickup, ChatGPT/Claude/Gemini importer tests and malformed-entry isolation |
+| `src-tauri/tests/local_sources.rs` | OpenCode/Claude Code/Codex adapter fixtures, real `notify` watcher pickup, ChatGPT/Claude/Gemini importer tests and malformed-entry isolation |
 | `src-tauri/tests/reader_archive.rs` | Reader branching/assets queries, conversation-scoped search, `.aivault` export/merge, asset verification, raw-directory merge and idempotent re-merge |
-| `extension/test/adapters.test.mjs` | Network normalization fixtures for all four platform adapters and malformed-payload isolation |
+| `extension/test/adapters.test.mjs` | Network normalization fixtures for all five platform adapters and malformed-payload isolation |
 
 Test fixtures live under `src-tauri/tests/fixtures/` and `extension/test/`.
 
