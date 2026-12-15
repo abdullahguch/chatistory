@@ -139,6 +139,16 @@ export function platformDisplayName(platform: string | null | undefined): string
       return "Roo Code";
     case "kilo_code":
       return "Kilo Code";
+    case "lm_studio":
+      return "LM Studio";
+    case "open_webui":
+      return "Open WebUI";
+    case "anythingllm":
+      return "AnythingLLM";
+    case "cherry_studio":
+      return "Cherry Studio";
+    case "jan":
+      return "Jan";
     case "cursor":
       return "Cursor";
     case "local_llm":

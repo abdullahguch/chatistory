@@ -10,9 +10,14 @@
 //! per installed editor). Watchers are started when a vault is opened and stopped
 //! when it is closed, so events are never ingested into the wrong vault.
 
+pub mod anythingllm;
 pub mod claude_code;
 pub mod codex;
+pub mod common;
 pub mod continue_dev;
+pub mod jan;
+pub mod lm_studio;
+pub mod open_webui;
 pub mod opencode;
 mod paths;
 pub mod vscode_agents;
@@ -86,15 +91,23 @@ enum AdapterKind {
     Codex,
     ContinueDev,
     VscodeAgents,
+    LmStudio,
+    Jan,
+    OpenWebUi,
+    Anythingllm,
 }
 
 impl AdapterKind {
-    const ALL: [AdapterKind; 5] = [
+    const ALL: [AdapterKind; 9] = [
         AdapterKind::OpenCode,
         AdapterKind::ClaudeCode,
         AdapterKind::Codex,
         AdapterKind::ContinueDev,
         AdapterKind::VscodeAgents,
+        AdapterKind::LmStudio,
+        AdapterKind::Jan,
+        AdapterKind::OpenWebUi,
+        AdapterKind::Anythingllm,
     ];
 
     fn name(self) -> &'static str {
@@ -104,6 +117,10 @@ impl AdapterKind {
             Self::Codex => "codex",
             Self::ContinueDev => "continue_dev",
             Self::VscodeAgents => "vscode_agents",
+            Self::LmStudio => "lm_studio",
+            Self::Jan => "jan",
+            Self::OpenWebUi => "open_webui",
+            Self::Anythingllm => "anythingllm",
         }
     }
 
@@ -114,6 +131,10 @@ impl AdapterKind {
             Self::Codex => roots.codex.iter().cloned().collect(),
             Self::ContinueDev => roots.continue_dev.iter().cloned().collect(),
             Self::VscodeAgents => roots.vscode_agents.clone(),
+            Self::LmStudio => roots.lm_studio.iter().cloned().collect(),
+            Self::Jan => roots.jan.iter().cloned().collect(),
+            Self::OpenWebUi => roots.open_webui.iter().cloned().collect(),
+            Self::Anythingllm => roots.anythingllm.iter().cloned().collect(),
         }
     }
 
@@ -124,6 +145,10 @@ impl AdapterKind {
             Self::Codex => codex::is_relevant(root, path),
             Self::ContinueDev => continue_dev::is_relevant(root, path),
             Self::VscodeAgents => vscode_agents::is_relevant(root, path),
+            Self::LmStudio => lm_studio::is_relevant(root, path),
+            Self::Jan => jan::is_relevant(root, path),
+            Self::OpenWebUi => open_webui::is_relevant(root, path),
+            Self::Anythingllm => anythingllm::is_relevant(root, path),
         }
     }
 
@@ -134,6 +159,10 @@ impl AdapterKind {
             Self::Codex => codex::scan_root(vault, root),
             Self::ContinueDev => continue_dev::scan_root(vault, root),
             Self::VscodeAgents => vscode_agents::scan_root(vault, root),
+            Self::LmStudio => lm_studio::scan_root(vault, root),
+            Self::Jan => jan::scan_root(vault, root),
+            Self::OpenWebUi => open_webui::scan_root(vault, root),
+            Self::Anythingllm => anythingllm::scan_root(vault, root),
         }
     }
 
@@ -144,6 +173,10 @@ impl AdapterKind {
             Self::Codex => codex::ingest_file(vault, root, path),
             Self::ContinueDev => continue_dev::ingest_file(vault, path),
             Self::VscodeAgents => vscode_agents::ingest_file(vault, root, path),
+            Self::LmStudio => lm_studio::ingest_file(vault, path),
+            Self::Jan => jan::ingest_file(vault, path),
+            Self::OpenWebUi => open_webui::ingest_file(vault, path),
+            Self::Anythingllm => anythingllm::ingest_file(vault, path),
         }
     }
 }
@@ -549,6 +582,11 @@ mod tests {
         assert_eq!(AdapterKind::Codex.name(), "codex");
         assert_eq!(AdapterKind::ContinueDev.name(), "continue_dev");
         assert_eq!(AdapterKind::VscodeAgents.name(), "vscode_agents");
+        assert_eq!(AdapterKind::LmStudio.name(), "lm_studio");
+        assert_eq!(AdapterKind::Jan.name(), "jan");
+        assert_eq!(AdapterKind::OpenWebUi.name(), "open_webui");
+        assert_eq!(AdapterKind::Anythingllm.name(), "anythingllm");
+        assert_eq!(AdapterKind::ALL.len(), 9);
     }
 
     #[test]
@@ -559,11 +597,31 @@ mod tests {
         )
         .with_codex(Some(PathBuf::from("/tmp/codex")))
         .with_continue_dev(Some(PathBuf::from("/tmp/continue")))
-        .with_vscode_agents(vec![PathBuf::from("/tmp/vscode")]);
+        .with_vscode_agents(vec![PathBuf::from("/tmp/vscode")])
+        .with_lm_studio(Some(PathBuf::from("/tmp/lm-studio")))
+        .with_jan(Some(PathBuf::from("/tmp/Jan")))
+        .with_open_webui(Some(PathBuf::from("/tmp/webui")))
+        .with_anythingllm(Some(PathBuf::from("/tmp/anythingllm")));
 
         assert_eq!(
             AdapterKind::OpenCode.roots(&roots),
             vec![PathBuf::from("/tmp/opencode")]
+        );
+        assert_eq!(
+            AdapterKind::LmStudio.roots(&roots),
+            vec![PathBuf::from("/tmp/lm-studio")]
+        );
+        assert_eq!(
+            AdapterKind::Jan.roots(&roots),
+            vec![PathBuf::from("/tmp/Jan")]
+        );
+        assert_eq!(
+            AdapterKind::OpenWebUi.roots(&roots),
+            vec![PathBuf::from("/tmp/webui")]
+        );
+        assert_eq!(
+            AdapterKind::Anythingllm.roots(&roots),
+            vec![PathBuf::from("/tmp/anythingllm")]
         );
         assert_eq!(
             AdapterKind::ContinueDev.roots(&roots),

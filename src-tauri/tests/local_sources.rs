@@ -13,6 +13,10 @@ use chatistory_lib::watchers::{
     WatcherStatusReport,
 };
 
+/// Every watcher adapter (`AdapterKind::ALL`): OpenCode, Claude Code, Codex,
+/// Continue.dev, VS Code agents, LM Studio, Jan, Open WebUI and AnythingLLM.
+const WATCHER_ADAPTERS: usize = 9;
+
 fn fixture_root(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -814,10 +818,14 @@ fn watcher_manager_scans_on_start_and_picks_up_new_files() {
 
     // Workers flip `running` on their first tick; give the last one a moment.
     let all_running = wait_for(Duration::from_secs(5), || {
-        manager.status().iter().all(|watcher| watcher.running)
+        manager
+            .status()
+            .iter()
+            .filter(|watcher| watcher.root.is_some())
+            .all(|watcher| watcher.running)
     });
     let status = manager.status();
-    assert_eq!(status.len(), 5);
+    assert_eq!(status.len(), WATCHER_ADAPTERS);
     assert!(
         all_running,
         "watchers did not report running: {}",
@@ -914,7 +922,7 @@ fn watcher_manager_reports_missing_roots_and_stops_cleanly() {
         WatcherRoots::custom(Some(directory.path().join("missing-opencode")), None),
     );
     let status = manager.status();
-    assert_eq!(status.len(), 5);
+    assert_eq!(status.len(), WATCHER_ADAPTERS);
     assert!(status
         .iter()
         .all(|watcher| !watcher.running && watcher.last_error.is_some()));
@@ -1388,6 +1396,493 @@ fn continue_dev_and_vscode_agent_importers_accept_copied_stores() {
         .map(|(platform, _, _)| platform)
         .collect();
     assert_eq!(platforms, vec!["cline", "kilo_code", "continue_dev"]);
+}
+
+// ---------------------------------------------------------------------------
+// Wave 2 local AI apps: LM Studio, Jan, Open WebUI, AnythingLLM, Cherry Studio
+// ---------------------------------------------------------------------------
+
+fn write_json(path: &Path, value: &serde_json::Value) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, serde_json::to_vec_pretty(value).unwrap()).unwrap();
+}
+
+fn conversation_titles(
+    database: &chatistory_lib::db::Database,
+) -> HashMap<String, (String, Option<String>)> {
+    database
+        .with_connection(|conn| {
+            let mut statement =
+                conn.prepare("SELECT external_id, title, model_slug FROM conversations")?;
+            let rows = statement.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    (row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?),
+                ))
+            })?;
+            let mut map = HashMap::new();
+            for row in rows {
+                let (id, value) = row?;
+                map.insert(id, value);
+            }
+            Ok(map)
+        })
+        .unwrap()
+}
+
+#[test]
+fn lm_studio_import_keeps_regenerations_images_and_thinking() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let home = directory.path().join("lm-studio");
+    let image = home.join("user-files").join("upload.png");
+    fs::create_dir_all(image.parent().unwrap()).unwrap();
+    fs::write(&image, b"\x89PNG\r\n\x1a\nfake").unwrap();
+
+    let conversation = home
+        .join("conversations")
+        .join("2025-06-27")
+        .join("abc.conversation.json");
+    write_json(
+        &conversation,
+        &serde_json::json!({
+            "name": "Explain this crate",
+            "createdAt": 1_751_012_639_307_i64,
+            "userLastMessagedAt": 1_751_012_645_000_i64,
+            "lastUsedModel": { "identifier": "qwen/qwen3-8b" },
+            "messages": [
+                {
+                    "currentlySelected": 0,
+                    "versions": [{
+                        "role": "user",
+                        "content": [
+                            { "type": "text", "text": "Look at this screenshot" },
+                            {
+                                "type": "file",
+                                "fileType": "image",
+                                "fileIdentifier": "upload.png",
+                                "name": "upload.png"
+                            }
+                        ]
+                    }]
+                },
+                {
+                    "currentlySelected": 1,
+                    "versions": [
+                        {
+                            "role": "assistant",
+                            "type": "multiStep",
+                            "steps": [
+                                {
+                                    "type": "contentBlock",
+                                    "style": { "type": "thinking" },
+                                    "content": [{ "type": "text", "text": "planning" }]
+                                },
+                                {
+                                    "type": "contentBlock",
+                                    "content": [{ "type": "text", "text": "It parses logs." }]
+                                }
+                            ]
+                        },
+                        {
+                            "role": "assistant",
+                            "type": "multiStep",
+                            "steps": [
+                                {
+                                    "type": "contentBlock",
+                                    "content": [{ "type": "text", "text": "It parses rollout logs." }]
+                                }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }),
+    );
+
+    let (_vault_dir, vault) = temp_vault();
+    let report = import_export(Platform::LmStudio, &home, &vault).expect("import lm studio");
+    assert_report_matches(&report, "lm_studio");
+    assert_eq!(report.conversations_imported, 1);
+    assert_eq!(report.messages_inserted, 3);
+    assert_eq!(report.assets_stored, 1);
+    assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+
+    let messages = messages_by_external_id(vault.db());
+    assert!(messages["abc:m1.v1"].contains("rollout logs"));
+    assert_eq!(
+        thinking_for(vault.db(), "abc:m1.v0").as_deref(),
+        Some("planning")
+    );
+
+    let parents = parents_by_external_id(vault.db());
+    assert_eq!(parents["abc:m0.v0"], None);
+    // Both regenerated answers are siblings under the user message.
+    assert_eq!(parents["abc:m1.v0"].as_deref(), Some("abc:m0.v0"));
+    assert_eq!(parents["abc:m1.v1"].as_deref(), Some("abc:m0.v0"));
+
+    let titles = conversation_titles(vault.db());
+    assert_eq!(titles["abc"].0, "Explain this crate");
+    assert_eq!(titles["abc"].1.as_deref(), Some("qwen/qwen3-8b"));
+
+    let assets = asset_rows(vault.db());
+    assert_eq!(assets.len(), 1);
+    assert_eq!(assets[0].2, "completed");
+    assert!(assets[0].0.starts_with("assets/lm_studio/"));
+
+    // Re-importing the same store must not duplicate messages.
+    let second = import_export(Platform::LmStudio, &home, &vault).expect("re-import");
+    assert_eq!(second.messages_inserted, 0);
+    assert_eq!(second.messages_unchanged, 3);
+}
+
+#[test]
+fn jan_import_reads_thread_json_and_jsonl_messages() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let data = directory.path().join("Jan/data");
+    let thread = data.join("threads").join("thread-1");
+    fs::create_dir_all(&thread).unwrap();
+    write_json(
+        &thread.join("thread.json"),
+        &serde_json::json!({
+            "id": "thread-1",
+            "title": "Summarize the release",
+            "created": 1_751_018_400_000_i64,
+            "updated": 1_751_018_470_000_i64,
+            "model": { "id": "llama3.2" }
+        }),
+    );
+    let messages = [
+        serde_json::json!({
+            "id": "m1",
+            "role": "user",
+            "created_at": 1_751_018_400_000_i64,
+            "content": [{ "type": "text", "text": { "value": "Hello" } }]
+        })
+        .to_string(),
+        serde_json::json!({
+            "id": "m2",
+            "role": "assistant",
+            "created_at": 1_751_018_405_000_i64,
+            "content": [
+                { "type": "text", "text": { "value": "Hi!" } },
+                { "type": "text", "text": { "value": "How can I help?" } }
+            ]
+        })
+        .to_string(),
+        "{not valid json".to_string(),
+    ];
+    fs::write(thread.join("messages.jsonl"), messages.join("\n")).unwrap();
+
+    let (_vault_dir, vault) = temp_vault();
+    let report = import_export(Platform::Jan, &data, &vault).expect("import jan");
+    assert_report_matches(&report, "jan");
+    assert_eq!(report.conversations_imported, 1);
+    assert_eq!(report.messages_inserted, 2);
+    assert_eq!(report.skipped, 0);
+
+    let messages = messages_by_external_id(vault.db());
+    assert_eq!(messages["m2"], "Hi!\n\nHow can I help?");
+    let parents = parents_by_external_id(vault.db());
+    assert_eq!(parents["m1"], None);
+    assert_eq!(parents["m2"].as_deref(), Some("m1"));
+
+    let titles = conversation_titles(vault.db());
+    assert_eq!(titles["thread-1"].0, "Summarize the release");
+    assert_eq!(titles["thread-1"].1.as_deref(), Some("llama3.2"));
+
+    let conversations = conversation_platforms_and_sources(vault.db());
+    assert_eq!(
+        conversations,
+        vec![(
+            "jan".to_string(),
+            "desktop_watcher".to_string(),
+            "thread-1".to_string()
+        )]
+    );
+}
+
+fn create_open_webui_database(path: &Path) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE chat (id TEXT PRIMARY KEY, title TEXT, chat TEXT, created_at INTEGER, updated_at INTEGER);
+         CREATE TABLE chat_message (id TEXT PRIMARY KEY, chat_id TEXT, parent_id TEXT, role TEXT, content TEXT, model_id TEXT, created_at INTEGER, files TEXT);
+         CREATE TABLE file (id TEXT PRIMARY KEY, path TEXT, filename TEXT);",
+    )
+    .unwrap();
+
+    conn.execute(
+        "INSERT INTO chat VALUES ('c1', 'New Chat', ?, 1751018640, 1751018700)",
+        [serde_json::json!({ "models": ["llama3.2"] }).to_string()],
+    )
+    .unwrap();
+    for (id, parent, role, content, created) in [
+        (
+            "m1",
+            None,
+            "user",
+            "\"Hello from Open WebUI\"",
+            1_751_018_640_i64,
+        ),
+        (
+            "m2",
+            Some("m1"),
+            "assistant",
+            "[{\"type\":\"text\",\"text\":\"Hi!\"},{\"type\":\"image\",\"id\":\"f1\"}]",
+            1_751_018_645,
+        ),
+    ] {
+        conn.execute(
+            "INSERT INTO chat_message VALUES (?1, 'c1', ?2, ?3, ?4, 'llama3.2', ?5, NULL)",
+            rusqlite::params![id, parent, role, content, created],
+        )
+        .unwrap();
+    }
+
+    let screenshot = path.parent().unwrap().join("uploads").join("shot.png");
+    fs::create_dir_all(screenshot.parent().unwrap()).unwrap();
+    fs::write(&screenshot, b"png-bytes").unwrap();
+    conn.execute(
+        "INSERT INTO file VALUES ('f1', 'uploads/shot.png', 'shot.png')",
+        [],
+    )
+    .unwrap();
+
+    // A second, older chat whose tree only exists inside the `chat` JSON.
+    let legacy = serde_json::json!({
+        "history": {
+            "messages": {
+                "a": { "id": "a", "parentId": null, "role": "user", "content": "legacy question", "timestamp": 1_751_018_700 },
+                "b": { "id": "b", "parentId": "a", "role": "assistant", "content": "legacy answer", "timestamp": 1_751_018_705 }
+            },
+            "currentId": "b"
+        }
+    });
+    conn.execute(
+        "INSERT INTO chat VALUES ('c2', 'Legacy chat', ?, 1751018700, 1751018710)",
+        [legacy.to_string()],
+    )
+    .unwrap();
+}
+
+#[test]
+fn open_webui_import_reads_chat_message_and_legacy_json_trees() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let data = directory.path().join("open-webui");
+    fs::create_dir_all(&data).unwrap();
+    create_open_webui_database(&data.join("webui.db"));
+
+    let (_vault_dir, vault) = temp_vault();
+    let report = import_export(Platform::OpenWebUi, &data, &vault).expect("import open webui");
+    assert_report_matches(&report, "open_webui");
+    assert_eq!(report.conversations_imported, 2);
+    assert_eq!(report.messages_inserted, 4);
+    assert_eq!(report.assets_stored, 1);
+    assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+
+    let messages = messages_by_external_id(vault.db());
+    assert!(messages["m1"].contains("Hello from Open WebUI"));
+    assert!(messages["b"].contains("legacy answer"));
+
+    let parents = parents_by_external_id(vault.db());
+    assert_eq!(parents["m1"], None);
+    assert_eq!(parents["m2"].as_deref(), Some("m1"));
+    assert_eq!(parents["a"], None);
+    assert_eq!(parents["b"].as_deref(), Some("a"));
+
+    let titles = conversation_titles(vault.db());
+    // `New Chat` is generic, so the first user prompt becomes the title.
+    assert_eq!(titles["c1"].0, "Hello from Open WebUI");
+    assert_eq!(titles["c1"].1.as_deref(), Some("llama3.2"));
+    assert_eq!(titles["c2"].0, "Legacy chat");
+
+    let assets = asset_rows(vault.db());
+    assert_eq!(assets.len(), 1);
+    assert_eq!(assets[0].2, "completed");
+
+    // The source database is never modified by the read-only import.
+    let stored = fs::read(data.join("webui.db")).unwrap();
+    assert!(stored.starts_with(b"SQLite format 3"));
+}
+
+fn create_anythingllm_database(path: &Path) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE workspaces (id INTEGER PRIMARY KEY, name TEXT, slug TEXT);
+         CREATE TABLE workspace_threads (id INTEGER PRIMARY KEY, name TEXT, slug TEXT, workspace_id INTEGER);
+         CREATE TABLE workspace_chats (id INTEGER PRIMARY KEY, workspaceId INTEGER, prompt TEXT, response TEXT, thread_id INTEGER, createdAt TEXT);",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO workspaces VALUES (1, 'Engineering', 'engineering')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO workspace_threads VALUES (7, 'Release checklist', 'release', 1)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO workspace_chats VALUES (1, 1, 'How do I ship?', ?, NULL, '2025-06-27 10:00:00.000 +00:00')",
+        [serde_json::json!({
+            "text": "Run the release workflow.",
+            "sources": [{ "title": "docs/release.md", "url": "https://example.test/release" }],
+            "metrics": { "model": "gpt-4o-mini" }
+        })
+        .to_string()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO workspace_chats VALUES (2, 1, 'And the changelog?', ?, 7, '2025-06-27 10:05:00.000 +00:00')",
+        [serde_json::json!({ "text": "Update CHANGELOG.md." }).to_string()],
+    )
+    .unwrap();
+}
+
+#[test]
+fn anythingllm_import_groups_workspace_default_and_named_threads() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let storage = directory.path().join("storage");
+    fs::create_dir_all(&storage).unwrap();
+    create_anythingllm_database(&storage.join("anythingllm.db"));
+
+    let (_vault_dir, vault) = temp_vault();
+    let report =
+        import_export(Platform::Anythingllm, &storage, &vault).expect("import anythingllm");
+    assert_report_matches(&report, "anythingllm");
+    assert_eq!(report.conversations_imported, 2);
+    assert_eq!(report.messages_inserted, 4);
+    assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+
+    let titles = conversation_titles(vault.db());
+    assert_eq!(titles["anythingllm-w1"].0, "Engineering");
+    assert_eq!(titles["anythingllm-t7"].0, "Release checklist");
+    assert_eq!(titles["anythingllm-w1"].1.as_deref(), Some("gpt-4o-mini"));
+
+    let messages = messages_by_external_id(vault.db());
+    assert!(messages["anythingllm-1-assistant"].contains("**Sources**"));
+    assert!(messages["anythingllm-1-assistant"].contains("docs/release.md"));
+
+    let parents = parents_by_external_id(vault.db());
+    assert_eq!(parents["anythingllm-1-user"], None);
+    assert_eq!(
+        parents["anythingllm-1-assistant"].as_deref(),
+        Some("anythingllm-1-user")
+    );
+    assert_eq!(parents["anythingllm-2-user"], None);
+}
+
+fn cherry_backup_zip(path: &Path) {
+    let file = fs::File::create(path).unwrap();
+    let mut writer = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default();
+    writer.start_file("data.json", options).unwrap();
+    let backup = serde_json::json!({
+        "version": 5,
+        "indexedDB": {
+            "topics": [{
+                "id": "topic-1",
+                "name": "Cherry refactor",
+                "createdAt": "2025-06-27T10:00:00.000Z",
+                "updatedAt": "2025-06-27T10:05:00.000Z",
+                "messages": [
+                    { "id": "m1", "role": "user", "content": "Plan the refactor", "createdAt": "2025-06-27T10:00:00.000Z" },
+                    { "id": "m2", "role": "assistant", "content": "", "modelId": "openai::gpt-4o", "createdAt": "2025-06-27T10:00:05.000Z" }
+                ]
+            }],
+            "message_blocks": [
+                { "messageId": "m2", "type": "thinking", "content": "checking modules" },
+                { "messageId": "m2", "type": "main_text", "content": "Split it into modules." },
+                { "messageId": "m2", "type": "code", "content": "fn main() {}", "language": "rust" },
+                { "messageId": "m2", "type": "image", "file": { "id": "file-1" } }
+            ],
+            "files": [{
+                "id": "file-1",
+                "name": "diagram.png",
+                "origin_name": "diagram.png",
+                "type": "image/png",
+                "base64": "cG5nLWJ5dGVz"
+            }]
+        }
+    });
+    use std::io::Write;
+    writer.write_all(backup.to_string().as_bytes()).unwrap();
+    writer.finish().unwrap();
+}
+
+#[test]
+fn cherry_studio_import_reads_backup_archives_and_inline_files() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let archive = directory.path().join("cherry-backup.zip");
+    cherry_backup_zip(&archive);
+
+    let (_vault_dir, vault) = temp_vault();
+    let report =
+        import_export(Platform::CherryStudio, &archive, &vault).expect("import cherry studio");
+    assert_report_matches(&report, "cherry_studio");
+    assert_eq!(report.conversations_imported, 1);
+    assert_eq!(report.messages_inserted, 2);
+    assert_eq!(report.assets_stored, 1);
+    assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+
+    let messages = messages_by_external_id(vault.db());
+    assert!(messages["m2"].contains("Split it into modules."));
+    assert!(messages["m2"].contains("```rust"));
+    assert_eq!(
+        thinking_for(vault.db(), "m2").as_deref(),
+        Some("checking modules")
+    );
+    let parents = parents_by_external_id(vault.db());
+    assert_eq!(parents["m1"], None);
+    assert_eq!(parents["m2"].as_deref(), Some("m1"));
+
+    let titles = conversation_titles(vault.db());
+    assert_eq!(titles["topic-1"].0, "Cherry refactor");
+    assert_eq!(titles["topic-1"].1.as_deref(), Some("openai::gpt-4o"));
+
+    let assets = asset_rows(vault.db());
+    assert_eq!(assets.len(), 1);
+    assert_eq!(assets[0].2, "completed");
+    assert!(assets[0].0.starts_with("assets/cherry_studio/"));
+
+    let conversations = conversation_platforms_and_sources(vault.db());
+    assert_eq!(
+        conversations,
+        vec![(
+            "cherry_studio".to_string(),
+            "bulk_import".to_string(),
+            "topic-1".to_string()
+        )]
+    );
+
+    let second = import_export(Platform::CherryStudio, &archive, &vault).expect("re-import cherry");
+    assert_eq!(second.messages_inserted, 0);
+    assert_eq!(second.messages_unchanged, 2);
+    assert_eq!(second.assets_deduplicated, 1);
+}
+
+#[test]
+fn local_app_importers_reject_unrelated_paths() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let empty = directory.path().join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    let (_vault_dir, vault) = temp_vault();
+
+    for platform in [
+        Platform::LmStudio,
+        Platform::Jan,
+        Platform::OpenWebUi,
+        Platform::Anythingllm,
+        Platform::CherryStudio,
+    ] {
+        let error = import_export(platform, &empty, &vault).unwrap_err();
+        assert!(
+            matches!(error, chatistory_lib::ChatistoryError::NotFound(_)),
+            "{platform} returned {error:?}"
+        );
+    }
 }
 
 fn all_parents_form_a_chain(parents: &HashMap<String, Option<String>>) {

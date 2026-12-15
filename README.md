@@ -23,10 +23,10 @@
 
 <p align="center">
   Chatistory captures conversations from <strong>ChatGPT, Claude, Gemini, Grok, DeepSeek,
-  OpenCode, Claude Code, Codex CLI, Continue.dev, Cline/Roo Code/Kilo Code and Aider</strong> —
-  plus any generic Markdown/JSON transcript — into a single portable SQLite vault on your
-  machine, with branch-aware reading, full-text search, media preservation and zero cloud
-  telemetry.
+  OpenCode, Claude Code, Codex CLI, Continue.dev, Cline/Roo Code/Kilo Code, Aider, LM Studio,
+  Jan, Open WebUI, AnythingLLM and Cherry Studio</strong> — plus any generic Markdown/JSON
+  transcript — into a single portable SQLite vault on your machine, with branch-aware reading,
+  full-text search, media preservation and zero cloud telemetry.
 </p>
 
 - **100% local** — no cloud sync, no telemetry; listeners bind to `127.0.0.1` only.
@@ -74,10 +74,11 @@ npm run build:extension    # outputs extension/dist
 ### Capture sources
 
 - **Browser extension** — ChatGPT, Claude, Gemini, Grok and DeepSeek (network interception + DOM fallback).
-- **Native file watchers** — OpenCode, Claude Code, Codex CLI, Continue.dev and Cline/Roo/Kilo
-  tasks, updated live.
-- **Bulk importers** — ChatGPT, Claude, Gemini Takeout, Aider, Continue.dev, Cline/Roo/Kilo and
-  generic Markdown/JSON/JSONL/HTML logs.
+- **Native file watchers** — OpenCode, Claude Code, Codex CLI, Continue.dev, Cline/Roo/Kilo
+  tasks, LM Studio chats, Jan threads, Open WebUI and AnythingLLM databases, updated live.
+- **Bulk importers** — ChatGPT, Claude, Gemini Takeout, Aider, Continue.dev, Cline/Roo/Kilo,
+  LM Studio, Jan, Open WebUI, AnythingLLM, Cherry Studio backups and generic
+  Markdown/JSON/JSONL/HTML logs.
 
 ---
 
@@ -100,8 +101,8 @@ npm run build:extension    # outputs extension/dist
 │       ├── db/               # SQLite migrations, FTS5 search, reader queries
 │       ├── ingest/           # Canonical ingestion pipeline, validation, asset downloader
 │       ├── server/           # Loopback-only HTTP ingest bridge (axum)
-│       ├── watchers/         # Native file watchers (OpenCode, Claude Code, Codex, Continue, VS Code agents)
-│       └── importers/        # Bulk archive importers (ChatGPT, Claude, Gemini, Aider, Continue, generic)
+│       ├── watchers/         # Native file watchers (coding tools + local AI apps)
+│       └── importers/        # Bulk archive importers (provider exports + AI app backups)
 ├── extension/                # Manifest V3 browser extension (TypeScript + esbuild)
 │   ├── src/
 │   │   ├── background.ts     # Service worker: validation, dedup, loopback forwarding, badge
@@ -209,6 +210,20 @@ Full request/response reference: [`docs/ingest-api.md`](docs/ingest-api.md).
     (`saoudrizwan.claude-dev`, `rooveterinaryinc.roo-cline`, `kilocode.kilo-code`), task
     folders are keyed by their id so running tasks update in place, `task_metadata.json`
     supplies model/workspace, and older `ui_messages.json`-only tasks are supported.
+  - **LM Studio** — watches `conversations/**/*.conversation.json` under the home directory from
+    `~/.lmstudio-home-pointer` / `$LMSTUDIO_HOME` (`~/.cache/lm-studio` or `~/.lmstudio` as
+    fallbacks). Every regenerated `versions[]` entry becomes a sibling branch, `multiStep` steps
+    split thinking/tool calls, and uploads in `user-files/` become vault assets.
+  - **Jan** — reads `threads/<id>/thread.json` plus `messages.jsonl` under `$JAN_DATA_DIR`
+    (macOS `~/Library/Application Support/Jan/data`, Windows `%APPDATA%/Jan/data`, Linux
+    `$XDG_DATA_HOME/Jan/data`), unwrapping Jan's nested `{ text: { value } }` blocks.
+  - **Open WebUI** — watches `webui.db` and reads both the normalized `chat_message` table and
+    the legacy `chat` JSON tree (`history.messages` + `parentId`). The database is opened
+    read-only, with a WAL-safe snapshot fallback, and a per-conversation watermark avoids
+    re-ingesting the whole library on every write.
+  - **AnythingLLM** — watches `anythingllm.db`, groups `workspace_chats` rows into the
+    workspace's default conversation or a named `workspace_threads` thread, and renders
+    `response` text, sources and model metadata.
 - **Bulk importers** (`src-tauri/src/importers/`) — every archive passes through the idempotent
   `process_payload` pipeline and records a per-run `ImportReport` (conversation, message, asset and
   skip counters plus a capped error list). Malformed entries are isolated.
@@ -227,6 +242,11 @@ Full request/response reference: [`docs/ingest-api.md`](docs/ingest-api.md).
   - **Continue.dev / Cline / Roo Code / Kilo Code** — reuse the watcher normalization for copied
     session stores, extension folders or single task folders; the VS Code agent importer filters
     to the selected platform.
+  - **LM Studio / Jan / Open WebUI / AnythingLLM** — reuse the watcher parsers for copied
+    conversation folders or database files; the SQLite importers read a read-only snapshot.
+  - **Cherry Studio** — imports a v1–v5 backup ZIP (`data.json` with `indexedDB.topics`,
+    `message_blocks` and inline/base64 `files`) or a v2 `cherrystudio.sqlite` / `cherry.db`
+    (`topic` + `message` tables, including `database/cherry.db` inside v3 backups).
   - **Generic logs** (`local_llm`) — Markdown transcripts with role headings/labels, JSONL event
     logs, `{ messages: [...] }` / OpenAI `request`+`response` JSON, and HTML transcripts. Metadata
     records `format` and a best-effort `app` (Open WebUI, LM Studio, AnythingLLM, Cherry Studio,
@@ -366,7 +386,7 @@ bridge card instead of crashing.
 | `src-tauri/tests/ingest_pipeline.rs` | Idempotency, branching trees and forward parents |
 | `src-tauri/tests/vault_lifecycle.rs` | Vault creation, validation and portability guards |
 | `src-tauri/tests/ingest_server.rs` | Loopback HTTP auth, CORS preflight, no-vault handling, idempotent ingestion, inline assets, source-URL downloads and SHA-256 upload deduplication |
-| `src-tauri/tests/local_sources.rs` | OpenCode/Claude Code/Codex/Continue/VS Code agent adapters, real multi-root `notify` watcher pickup, ChatGPT/Claude/Gemini/Aider/Continue/generic importer tests and malformed-entry isolation |
+| `src-tauri/tests/local_sources.rs` | OpenCode/Claude Code/Codex/Continue/VS Code agent adapters, real multi-root `notify` watcher pickup, LM Studio/Jan/Open WebUI/AnythingLLM/Cherry Studio imports, ChatGPT/Claude/Gemini/Aider/Continue/generic importer tests and malformed-entry isolation |
 | `src-tauri/tests/reader_archive.rs` | Reader branching/assets queries, conversation-scoped search, `.aivault` export/merge, asset verification, raw-directory merge and idempotent re-merge |
 | `extension/test/adapters.test.mjs` | Network normalization fixtures for all five platform adapters and malformed-payload isolation |
 

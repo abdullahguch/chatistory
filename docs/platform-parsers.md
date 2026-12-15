@@ -54,3 +54,33 @@
 - Accepted shapes: `{ "messages": [...] }`, a bare array of role messages, an array of conversations, `{ request, response }` OpenAI pairs (including `choices[].message`), nested `conversation` / `chat` / `data` wrappers, JSONL event logs, Markdown transcripts with role headings or labels, and HTML transcripts converted to Markdown.
 - Block arrays follow the OpenAI/Anthropic conventions: `text` / `input_text` / `output_text` / `markdown`, `thinking` / `reasoning`, `image_url` / `image` / `input_image`, `input_audio` / `audio`, `tool_use` / `tool_call` / `function_call`, `tool_result` / `function_call_output`.
 - Provenance is stored in conversation metadata as `origin: generic_import`, `format` (`json` / `jsonl` / `markdown` / `html`) and an optional `app` guessed from the archive path (Open WebUI, LM Studio, AnythingLLM, Cherry Studio, Chatbox, Jan). This is the intended bucket for local AI apps whose export format changes often.
+
+## 13. LM Studio (`<home>/conversations/**/*.conversation.json`)
+- Home: `~/.lmstudio-home-pointer` (file containing the path), `LMSTUDIO_HOME`, else `~/.cache/lm-studio` or `~/.lmstudio`.
+- Document: `{ name, createdAt, userLastMessagedAt, lastUsedModel, messages[] }`. Each `messages[]` entry is `{ currentlySelected, versions[] }`; versions are assistant regenerations / user edits and must become sibling branches under the same parent, with the selected version continuing the chain.
+- Assistant `versions[]` may be `{ role, type: "multiStep", steps[] }`, where each step is `{ type: "contentBlock", style: { type: "thinking" }, content[] }`; step blocks include `text`, `toolCallRequest` (`name`, `parameters`), `toolCallResult` (`content`). Non-selected versions are retained as branches. Chat-template channel markers (`<|channel|>…<|message|>`) are stripped from text.
+- User uploads: `{ type: "file", fileType: "image", fileIdentifier, name }` resolve to `<home>/user-files/<fileIdentifier>`.
+
+## 14. Jan (`<data dir>/threads/<thread_id>/`)
+- Data dir: macOS `~/Library/Application Support/Jan/data`, Windows `%APPDATA%/Jan/data`, Linux `$XDG_DATA_HOME/Jan/data` (legacy `~/jan/data`), override `JAN_DATA_DIR`.
+- `thread.json`: `{ id, title, created, updated, model: { id } }` (epoch ms).
+- `messages.jsonl`: one object per line — `{ id, role, created_at, content[] }`, optionally `metadata`, `status`. Older builds store a `messages.json` array instead. Text blocks nest the value: `{ "type": "text", "text": { "value": "…" } }` (not a plain string).
+
+## 15. Open WebUI (`<data dir>/webui.db`)
+- Data dir: `$DATA_DIR` in Docker (often `/app/backend/data`), `OPEN_WEBUI_DATA_DIR`, `~/.open-webui` or `~/open-webui`.
+- `chat` table: `id`, `user_id`, `title`, `chat` (JSON), `created_at`, `updated_at` (epoch seconds), `meta`, `current_message_id`.
+- Recent releases also normalize messages into `chat_message`: `chat_id`, `id`, `parent_id`, `role`, `content` (JSON), `model_id`, `files`, `created_at`. Prefer it when present; otherwise read `chat.chat.history.messages` (map or array) with `parentId` / `currentId`.
+- Message `content` is JSON (string or block array). File references resolve through the `file` table (`id`, `path`, `filename`) under `uploads/`.
+- Open the database read-only; if WAL recovery is needed, snapshot the DB with its `-wal`/`-shm` sidecars.
+
+## 16. AnythingLLM (`<storage dir>/anythingllm.db`)
+- Storage: macOS `~/Library/Application Support/anythingllm-desktop/storage`, Windows `%APPDATA%/anythingllm-desktop/storage`, Linux `$XDG_CONFIG_HOME/anythingllm-desktop/storage`; override `ANYTHINGLLM_STORAGE_DIR`.
+- `workspace_chats`: `id`, `workspaceId`, `prompt`, `response` (JSON string), `include`, `user_id`, `thread_id`, `api_session_id`, `createdAt`, `lastUpdatedAt`.
+- Group by `thread_id` (named conversation via `workspace_threads.name`) or, when `thread_id` is `NULL`, by workspace (default conversation, title from `workspaces.name`).
+- `response` JSON: `{ text, sources[], metrics: { model }, attachments[] }`; sources render as a **Sources** list. Prisma datetime strings (`YYYY-MM-DD HH:MM:SS.fff +00:00`) are accepted.
+
+## 17. Cherry Studio (backup ZIP / `data.json` / `cherrystudio.sqlite`)
+- v1–v5 backup: ZIP with root `data.json` containing `{ version, localStorage, indexedDB }`. `indexedDB` holds `topics[]` (topic metadata and often `messages[]`), plus `message_blocks[]` (`messageId`, `type` = `main_text` / `code` / `thinking` / `error` / `image` / `citation`, `content`, `language`, `file`, `url`) and `files[]` (`id`, `name`, `origin_name`, `type`, `base64` or `content`).
+- Topic metadata (name/timestamps/assistantId) also lives in Redux (`assistants[].topics[]`, `defaultAssistant.topics[]`); when only IndexedDB is exported, use `topics[].name`.
+- v2 desktop SQLite: `Data/cherrystudio.sqlite` / `cherry.db` with `topic` and `message` tables. Messages have `parentId`, `topicId`, `role`, `createdAt` and `data` (AI SDK UI parts under `parts[]` or legacy `blocks[]`); a placeholder `root` message is skipped. v3 backups put the database under `database/cherry.db` inside the ZIP.
+- Import-only: Cherry Studio has no bounded live store across versions.

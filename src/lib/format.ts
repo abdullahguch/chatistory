@@ -12,6 +12,11 @@ const PLATFORM_LABELS: Record<string, string> = {
   cline: "Cline",
   roo_code: "Roo Code",
   kilo_code: "Kilo Code",
+  lm_studio: "LM Studio",
+  open_webui: "Open WebUI",
+  anythingllm: "AnythingLLM",
+  cherry_studio: "Cherry Studio",
+  jan: "Jan",
   cursor: "Cursor",
   local_llm: "Local LLM",
 };

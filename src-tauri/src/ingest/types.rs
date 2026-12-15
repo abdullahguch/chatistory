@@ -22,6 +22,11 @@ pub enum Platform {
     Cline,
     RooCode,
     KiloCode,
+    LmStudio,
+    OpenWebUi,
+    Anythingllm,
+    CherryStudio,
+    Jan,
     Cursor,
     LocalLlm,
 }
@@ -42,6 +47,11 @@ impl Platform {
             Self::Cline => "cline",
             Self::RooCode => "roo_code",
             Self::KiloCode => "kilo_code",
+            Self::LmStudio => "lm_studio",
+            Self::OpenWebUi => "open_webui",
+            Self::Anythingllm => "anythingllm",
+            Self::CherryStudio => "cherry_studio",
+            Self::Jan => "jan",
             Self::Cursor => "cursor",
             Self::LocalLlm => "local_llm",
         }

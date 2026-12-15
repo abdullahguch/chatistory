@@ -21,6 +21,14 @@ pub struct WatcherRoots {
     pub continue_dev: Option<PathBuf>,
     /// `globalStorage` directories of every installed VS Code-family editor.
     pub vscode_agents: Vec<PathBuf>,
+    /// LM Studio home directory containing `conversations/` and `user-files/`.
+    pub lm_studio: Option<PathBuf>,
+    /// Open WebUI data directory containing `webui.db`.
+    pub open_webui: Option<PathBuf>,
+    /// AnythingLLM `storage` directory containing `anythingllm.db`.
+    pub anythingllm: Option<PathBuf>,
+    /// Jan `data` directory containing `threads/`.
+    pub jan: Option<PathBuf>,
 }
 
 impl WatcherRoots {
@@ -32,6 +40,10 @@ impl WatcherRoots {
             codex: default_codex_root(),
             continue_dev: default_continue_dev_root(),
             vscode_agents: default_vscode_agents_roots(),
+            lm_studio: default_lm_studio_root(),
+            open_webui: default_open_webui_root(),
+            anythingllm: default_anythingllm_root(),
+            jan: default_jan_root(),
         }
     }
 
@@ -43,6 +55,10 @@ impl WatcherRoots {
             codex: None,
             continue_dev: None,
             vscode_agents: Vec::new(),
+            lm_studio: None,
+            open_webui: None,
+            anythingllm: None,
+            jan: None,
         }
     }
 
@@ -61,6 +77,30 @@ impl WatcherRoots {
     /// Attach explicit VS Code-family `globalStorage` roots.
     pub fn with_vscode_agents(mut self, vscode_agents: Vec<PathBuf>) -> Self {
         self.vscode_agents = vscode_agents;
+        self
+    }
+
+    /// Attach an explicit LM Studio home directory.
+    pub fn with_lm_studio(mut self, lm_studio: Option<PathBuf>) -> Self {
+        self.lm_studio = lm_studio;
+        self
+    }
+
+    /// Attach an explicit Open WebUI data directory.
+    pub fn with_open_webui(mut self, open_webui: Option<PathBuf>) -> Self {
+        self.open_webui = open_webui;
+        self
+    }
+
+    /// Attach an explicit AnythingLLM storage directory.
+    pub fn with_anythingllm(mut self, anythingllm: Option<PathBuf>) -> Self {
+        self.anythingllm = anythingllm;
+        self
+    }
+
+    /// Attach an explicit Jan data directory.
+    pub fn with_jan(mut self, jan: Option<PathBuf>) -> Self {
+        self.jan = jan;
         self
     }
 }
@@ -187,6 +227,106 @@ fn default_vscode_agents_roots() -> Vec<PathBuf> {
         .collect()
 }
 
+/// LM Studio keeps chats in `<home>/conversations` and uploads in
+/// `<home>/user-files`. The active home is recorded in
+/// `~/.lmstudio-home-pointer`; older installs used `~/.lmstudio`, newer ones
+/// default to `~/.cache/lm-studio`.
+fn default_lm_studio_root() -> Option<PathBuf> {
+    if let Some(explicit) = non_empty_env("LMSTUDIO_HOME") {
+        return Some(explicit);
+    }
+
+    if let Some(home) = home_dir() {
+        let pointer = home.join(".lmstudio-home-pointer");
+        if let Ok(contents) = std::fs::read_to_string(&pointer) {
+            let path = PathBuf::from(contents.trim());
+            if !path.as_os_str().is_empty() {
+                return Some(path);
+            }
+        }
+    }
+
+    let home = home_dir()?;
+    let cache = home.join(".cache/lm-studio");
+    if cache.join("conversations").is_dir() {
+        return Some(cache);
+    }
+    Some(home.join(".lmstudio"))
+}
+
+/// Open WebUI stores `webui.db` in its data directory (`DATA_DIR`).
+fn default_open_webui_root() -> Option<PathBuf> {
+    if let Some(explicit) = non_empty_env("CHATISTORY_OPEN_WEBUI_DATA_DIR")
+        .or_else(|| non_empty_env("OPEN_WEBUI_DATA_DIR"))
+    {
+        return Some(explicit);
+    }
+
+    let home = home_dir()?;
+    for candidate in [home.join(".open-webui"), home.join("open-webui")] {
+        if candidate.join("webui.db").is_file() {
+            return Some(candidate);
+        }
+    }
+    Some(home.join(".open-webui"))
+}
+
+/// AnythingLLM desktop keeps `anythingllm.db` under `storage/`.
+fn default_anythingllm_root() -> Option<PathBuf> {
+    if let Some(explicit) = non_empty_env("ANYTHINGLLM_STORAGE_DIR") {
+        return Some(explicit);
+    }
+
+    if cfg!(target_os = "macos") {
+        return home_dir()
+            .map(|home| home.join("Library/Application Support/anythingllm-desktop/storage"));
+    }
+    if cfg!(target_os = "windows") {
+        return non_empty_env("APPDATA")
+            .map(|app_data| app_data.join("anythingllm-desktop/storage"));
+    }
+
+    let config_home =
+        non_empty_env("XDG_CONFIG_HOME").or_else(|| home_dir().map(|home| home.join(".config")));
+    config_home.map(|config| config.join("anythingllm-desktop/storage"))
+}
+
+/// Jan stores each thread under `<data dir>/threads/<thread_id>/`.
+fn default_jan_root() -> Option<PathBuf> {
+    if let Some(explicit) = non_empty_env("JAN_DATA_DIR") {
+        return Some(explicit);
+    }
+
+    let candidates: Vec<PathBuf> = if cfg!(target_os = "macos") {
+        home_dir()
+            .map(|home| vec![home.join("Library/Application Support/Jan/data")])
+            .unwrap_or_default()
+    } else if cfg!(target_os = "windows") {
+        non_empty_env("APPDATA")
+            .map(|app_data| vec![app_data.join("Jan/data")])
+            .unwrap_or_default()
+    } else {
+        let data_home = non_empty_env("XDG_DATA_HOME")
+            .or_else(|| home_dir().map(|home| home.join(".local/share")));
+        let mut paths = Vec::new();
+        if let Some(data_home) = &data_home {
+            paths.push(data_home.join("Jan/data"));
+        }
+        if let Some(home) = home_dir() {
+            paths.push(home.join("jan/data"));
+        }
+        paths
+    };
+
+    if let Some(existing) = candidates
+        .iter()
+        .find(|candidate| candidate.join("threads").is_dir())
+    {
+        return Some(existing.clone());
+    }
+    candidates.into_iter().next()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,6 +362,26 @@ mod tests {
         assert!(roots.codex.is_none());
         assert!(roots.continue_dev.is_none());
         assert!(roots.vscode_agents.is_empty());
+        assert!(roots.lm_studio.is_none());
+        assert!(roots.open_webui.is_none());
+        assert!(roots.anythingllm.is_none());
+        assert!(roots.jan.is_none());
+    }
+
+    #[test]
+    fn local_app_roots_can_be_attached() {
+        let roots = WatcherRoots::custom(None, None)
+            .with_lm_studio(Some(PathBuf::from("/tmp/lm-studio")))
+            .with_open_webui(Some(PathBuf::from("/tmp/open-webui")))
+            .with_anythingllm(Some(PathBuf::from("/tmp/anythingllm/storage")))
+            .with_jan(Some(PathBuf::from("/tmp/Jan/data")));
+        assert_eq!(roots.lm_studio, Some(PathBuf::from("/tmp/lm-studio")));
+        assert_eq!(roots.open_webui, Some(PathBuf::from("/tmp/open-webui")));
+        assert_eq!(
+            roots.anythingllm,
+            Some(PathBuf::from("/tmp/anythingllm/storage"))
+        );
+        assert_eq!(roots.jan, Some(PathBuf::from("/tmp/Jan/data")));
     }
 
     #[test]

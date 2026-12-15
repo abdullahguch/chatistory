@@ -23,6 +23,11 @@ export const PLATFORMS: readonly Platform[] = [
   "cline",
   "roo_code",
   "kilo_code",
+  "lm_studio",
+  "open_webui",
+  "anythingllm",
+  "cherry_studio",
+  "jan",
   "cursor",
   "local_llm",
 ] as const;

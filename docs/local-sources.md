@@ -16,25 +16,37 @@ stopped by `vault_close` / the Tauri `RunEvent::Exit` hook.
 | `codex` | `~/.codex/sessions` | `CODEX_HOME` (root or its `sessions` directory) | `desktop_watcher` |
 | `continue_dev` | `~/.continue/sessions` | `CONTINUE_CONFIG_DIR` / `CONTINUE_GLOBAL_DIR` (root or its `sessions` directory) | `desktop_watcher` |
 | `vscode_agents` | macOS: `~/Library/Application Support/{Code,Code - Insiders,VSCodium,Cursor}/User/globalStorage`; Linux: `$XDG_CONFIG_HOME` equivalents; Windows: `%APPDATA%` equivalents | `CHATISTORY_VSCODE_GLOBAL_STORAGE` (path list) | `desktop_watcher` |
+| `lm_studio` | `~/.lmstudio-home-pointer` → that home, else `~/.cache/lm-studio`, else `~/.lmstudio` | `LMSTUDIO_HOME` | `desktop_watcher` |
+| `jan` | macOS: `~/Library/Application Support/Jan/data`; Linux: `$XDG_DATA_HOME/Jan/data` or `~/jan/data`; Windows: `%APPDATA%/Jan/data` | `JAN_DATA_DIR` | `desktop_watcher` |
+| `open_webui` | `~/.open-webui` / `~/open-webui` when it holds `webui.db` | `CHATISTORY_OPEN_WEBUI_DATA_DIR`, `OPEN_WEBUI_DATA_DIR` | `desktop_watcher` |
+| `anythingllm` | macOS: `~/Library/Application Support/anythingllm-desktop/storage`; Linux: `$XDG_CONFIG_HOME/anythingllm-desktop/storage`; Windows: `%APPDATA%/anythingllm-desktop/storage` | `ANYTHINGLLM_STORAGE_DIR` | `desktop_watcher` |
 
 Behaviour:
 
 - Each adapter owns one `notify::RecommendedWatcher` and one worker thread. Events are
   filtered to relevant files (`storage/{session,message,part}/**/*.json` for OpenCode,
-  `**/*.jsonl` for Claude Code and Codex, `sessions/*.json` for Continue.dev, and
+  `**/*.jsonl` for Claude Code and Codex, `sessions/*.json` for Continue.dev,
   `<extension>/tasks/<task>/api_conversation_history.json` / `ui_messages.json` for the
-  VS Code agents).
+  VS Code agents, `conversations/**/*.conversation.json` for LM Studio,
+  `threads/<id>/{thread.json,messages.jsonl}` for Jan, and `webui.db*` /
+  `anythingllm.db*` for the SQLite sources).
 - An adapter may resolve several roots: `vscode_agents` watches every installed editor at once
   and reports the joined list, while the other adapters currently resolve a single root.
 - Changes are debounced (~350 ms) and collapsed to one re-ingest per affected session/file,
   so editing an OpenCode part file re-reads the complete session tree.
 - On attach, the worker performs a full initial scan of the root, then processes live events.
+  SQLite adapters keep a per-conversation `updated_at` watermark in memory so a WAL write that
+  touches one chat does not re-ingest the entire library; a full scan still reads every row.
+- Open WebUI and AnythingLLM databases are opened **read-only** with a busy timeout. If the live
+  file is locked or needs WAL recovery, a snapshot of the database plus its `-wal`/`-shm`
+  sidecars is copied to a temp directory and opened instead, so Chatistory never writes to
+  another application's data.
 - Missing roots are reported as `running: false` with a waiting message and retried until the
   directory appears. If a watched root disappears the watcher detaches and retries.
 - Watcher status (`watcher_status` command / `api.watcherStatus()`) reports per-adapter root,
   running flag, processed files, conversations/messages ingested, last event time and last error.
-- Errors are isolated per session/file; a malformed JSONL line or part file never stops the
-  watcher or affects other sessions.
+- Errors are isolated per session/file; a malformed JSONL line, part file or database row never
+  stops the watcher or affects other sessions.
 
 ### Normalization notes
 
@@ -74,14 +86,48 @@ Behaviour:
   and `workspace_path` (last `environment_history[].cwd`), and older tasks that only have
   `ui_messages.json` fall back to its `say`/`ask` events. Numeric task ids are used as
   `created_at` and as `external_id`, so appending to a running task updates in place.
+- **LM Studio**: one `<home>/conversations/**/*.conversation.json` per chat. `name` → `title`,
+  `createdAt`/`userLastMessagedAt` → timestamps, `lastUsedModel.identifier` → `model_slug`.
+  Each `messages[]` entry is a turn with `versions[]` and `currentlySelected`; every version is
+  ingested as a sibling branch under the same parent, while the selected version continues the
+  main chain, so regenerations survive as a tree. Assistant answers of type `multiStep` are
+  flattened from `steps[].contentBlock` (blocks styled `thinking` go to `thinking_markdown`,
+  `toolCallRequest`/`toolCallResult` render as fenced blocks, chat-template channel markers are
+  stripped). Uploaded images (`{ "type": "file", "fileType": "image", "fileIdentifier": … }`) are
+  read from `<home>/user-files/` and stored as vault assets.
+- **Jan**: `<data dir>/threads/<thread_id>/thread.json` plus `messages.jsonl` (older builds use
+  `messages.json`). `id`/`title`/`created`/`updated`/`model.id` fill the conversation, each JSONL
+  line is a message with `id`, `role`, `created_at` and `content[]` blocks; Jan nests text as
+  `{ "type": "text", "text": { "value": … } }`, which is unwrapped into Markdown.
+- **Open WebUI**: `webui.db` `chat` rows (`id`, `title`, `chat`, `created_at`, `updated_at`).
+  Recent releases store one row per message in `chat_message` (`parent_id`, `role`, `content`,
+  `model_id`, `created_at`, optional `files`); older releases keep the whole tree inside the
+  `chat` JSON (`history.messages` + `parentId` / `currentId`). Both layouts are converted into
+  the canonical tree, parents are emitted before children, and file references resolve through
+  the `file` table (`path`) or `uploads/`. Titles like `New Chat` fall back to the first prompt.
+- **AnythingLLM**: `anythingllm.db` `workspace_chats` rows (`prompt`, `response`, `thread_id`,
+  `createdAt`). Rows without a `thread_id` form the workspace's default conversation; named
+  `workspace_threads` are separate conversations and use their name as title (otherwise the
+  workspace name). `response` is a JSON string with `text`, `sources[]` (rendered as a
+  **Sources** list), `metrics.model` and optional `attachments`.
+- **Cherry Studio**: import-only (no stable live store across versions). Accepts a v1–v5 backup
+  ZIP/`data.json` (`indexedDB.topics`, `messages`/`message_blocks` of `main_text`, `code`,
+  `thinking`, `error`, `image`, `citation`, and `files` with `base64`/`content`), or a v2 SQLite
+  store (`cherrystudio.sqlite` / `cherry.db`, also inside a backup ZIP) with `topic` and
+  `message` tables (`parentId`, `role`, `data` AI-SDK parts). Inline/base64 media is stored as a
+  vault asset and the cherry placeholder `root` message is skipped.
 
 ## 2. Bulk importers
 
 Entry point: `importers::import_export(platform, path, vault)` (Tauri command `bulk_import` /
 `api.bulkImport(platform, path)`). `path` may be the extracted archive directory or the primary
 JSON file itself. Supported platforms: `chatgpt`, `claude`, `gemini`, `aider`, `continue`,
-`cline`, `roo_code`, `kilo_code` and `local_llm` (aliases `openai`, `anthropic`, `google`,
-`takeout`, `continue_dev`, `roo`, `kilo`, `generic`). Imports use source type `bulk_import`.
+`cline`, `roo_code`, `kilo_code`, `lm_studio`, `jan`, `open_webui`, `anythingllm`,
+`cherry_studio` and `local_llm` (aliases `openai`, `anthropic`, `google`, `takeout`,
+`continue_dev`, `roo`, `kilo`, `lmstudio`, `open-webui`, `anything_llm`, `cherry`, `generic`).
+Imports use source type `bulk_import` for provider/AI-app archives; adapters that share a live
+watcher parser (Continue.dev, Cline/Roo/Kilo, LM Studio, Jan, Open WebUI, AnythingLLM) keep the
+`desktop_watcher` source type so provenance matches the watcher.
 
 Each run returns `ImportReport`:
 
@@ -90,7 +136,8 @@ Each run returns `ImportReport`:
 - `assetsStored`, `assetsDeduplicated`, `pendingAssets`
 - `skipped`, `errors` (capped at 50 entries)
 
-Safety limits: 512 MiB per JSON export file, 128 MiB per local asset file. JSON parse failure of
+Safety limits: 512 MiB per JSON export file (2 GiB per Cherry Studio ZIP and 512 MiB for its
+`data.json`), 128 MiB per local asset file. JSON parse failure of
 the primary file is returned as an error; per-conversation failures are recorded in `errors`
 and counted in `skipped` while remaining entries still import.
 
@@ -123,6 +170,17 @@ and counted in `skipped` while remaining entries still import.
   `sessions/` directory or its parent; the VS Code agent importer accepts a copied
   `globalStorage` directory, one extension folder, its `tasks/` directory or a single task
   folder, and filters to the selected platform so importing Cline never pulls in Roo Code.
+- **LM Studio**: accepts a single `*.conversation.json`, the `conversations/` directory or the
+  LM Studio home directory. Parsing is shared with the watcher, so every `versions[]` entry is
+  kept as a sibling branch and images in `user-files/` become vault assets.
+- **Jan**: accepts a single thread folder, the `threads/` directory or the whole Jan `data`
+  directory; `thread.json` + `messages.jsonl` are read together.
+- **Open WebUI**: accepts `webui.db` or the data directory containing it (searched up to three
+  levels deep). Uses a read-only snapshot, so importing from a running instance is safe.
+- **AnythingLLM**: accepts `anythingllm.db` or the desktop `storage` directory containing it.
+- **Cherry Studio**: accepts a backup ZIP, an extracted `data.json`, a `cherrystudio.sqlite` /
+  `cherry.db` file, or a data folder containing one. Both the v1 IndexedDB export and the v2
+  SQLite schema are supported; inline/base64 attachments are written to `assets/`.
 - **Generic logs** (`local_llm`): `.json` (`{ "messages": [...] }`, an array of role messages,
   arrays of conversations, `{ request, response }` pairs, nested `conversation`/`chat`/`data`
   wrappers), `.jsonl`/`.ndjson` (one chat-completion record per line or a flat list of role

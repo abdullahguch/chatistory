@@ -7,12 +7,17 @@
 //! single bad conversation never aborts a large archive import.
 
 mod aider;
+mod anythingllm;
 mod chatgpt;
+mod cherry_studio;
 mod claude;
 mod continue_dev;
 mod gemini;
 mod generic;
 mod html;
+mod jan;
+mod lm_studio;
+mod open_webui;
 mod vscode_agents;
 
 use std::fs;
@@ -100,6 +105,11 @@ pub fn import_export(platform: Platform, path: &Path, vault: &Vault) -> Result<I
         Platform::Cline | Platform::RooCode | Platform::KiloCode => {
             vscode_agents::import(platform, path, vault)
         }
+        Platform::LmStudio => lm_studio::import(path, vault),
+        Platform::Jan => jan::import(path, vault),
+        Platform::OpenWebUi => open_webui::import(path, vault),
+        Platform::Anythingllm => anythingllm::import(path, vault),
+        Platform::CherryStudio => cherry_studio::import(path, vault),
         Platform::LocalLlm => generic::import(path, vault),
         other => Err(ChatistoryError::InvalidPayload(format!(
             "no bulk importer exists for platform {other}"

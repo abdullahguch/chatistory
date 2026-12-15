@@ -28,6 +28,10 @@ const ADAPTER_LABELS: Record<string, string> = {
   codex: "Codex CLI",
   continue_dev: "Continue.dev",
   vscode_agents: "Cline · Roo · Kilo",
+  lm_studio: "LM Studio",
+  jan: "Jan",
+  open_webui: "Open WebUI",
+  anythingllm: "AnythingLLM",
 };
 
 const PLATFORMS = [
@@ -39,6 +43,11 @@ const PLATFORMS = [
   { value: "cline", label: "Cline tasks (globalStorage)" },
   { value: "roo_code", label: "Roo Code tasks (globalStorage)" },
   { value: "kilo_code", label: "Kilo Code tasks (globalStorage)" },
+  { value: "lm_studio", label: "LM Studio home (conversations folder)" },
+  { value: "jan", label: "Jan data folder (threads)" },
+  { value: "open_webui", label: "Open WebUI data folder (webui.db)" },
+  { value: "anythingllm", label: "AnythingLLM storage folder (anythingllm.db)" },
+  { value: "cherry_studio", label: "Cherry Studio backup (.zip / .json / data folder)" },
   { value: "local_llm", label: "Generic markdown/JSON/JSONL/HTML logs" },
 ];
 
@@ -81,10 +90,11 @@ export function LocalSourcesPanel({
             Local sources
           </h2>
           <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-400">
-            Live file watchers ingest OpenCode, Claude Code, Codex CLI, Continue.dev
-            and Cline/Roo/Kilo tasks as they change. Bulk import ChatGPT, Claude,
-            Gemini Takeout, Aider histories, Continue stores and generic
-            markdown/JSON logs without uploading anything off this machine.
+            Live file watchers ingest OpenCode, Claude Code, Codex CLI, Continue.dev,
+            Cline/Roo/Kilo tasks, LM Studio chats, Jan threads, Open WebUI and
+            AnythingLLM conversations as they change. Bulk import ChatGPT, Claude,
+            Gemini Takeout, Aider histories, Continue stores, local AI app data and
+            generic markdown/JSON logs without uploading anything off this machine.
           </p>
         </div>
         <div className="flex items-center gap-2">
