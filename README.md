@@ -7,6 +7,21 @@
 <p align="center"><strong>Local-first, privacy-preserving archive for your AI conversations.</strong></p>
 
 <p align="center">
+  <a href="https://github.com/abdullahguch/chatistory/actions/workflows/ci.yml">
+    <img alt="CI" src="https://github.com/abdullahguch/chatistory/actions/workflows/ci.yml/badge.svg?branch=main" />
+  </a>
+  <a href="https://github.com/abdullahguch/chatistory/releases">
+    <img alt="Release" src="https://img.shields.io/github/v/tag/abdullahguch/chatistory?label=release&color=e07a3a" />
+  </a>
+  <a href="LICENSE">
+    <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg" />
+  </a>
+  <a href="https://github.com/sponsors/abdullahguch">
+    <img alt="Sponsor" src="https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa?logo=githubsponsors&logoColor=white" />
+  </a>
+</p>
+
+<p align="center">
   Chatistory captures conversations from <strong>ChatGPT, Claude, Gemini, Grok, OpenCode and
   Claude Code</strong> into a single portable SQLite vault on your machine — with branch-aware
   reading, full-text search, media preservation and zero cloud telemetry.
