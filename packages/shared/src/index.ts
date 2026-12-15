@@ -18,6 +18,11 @@ export const PLATFORMS: readonly Platform[] = [
   "opencode",
   "claude_code",
   "codex",
+  "aider",
+  "continue_dev",
+  "cline",
+  "roo_code",
+  "kilo_code",
   "cursor",
   "local_llm",
 ] as const;

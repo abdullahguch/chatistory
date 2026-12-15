@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 
 CREATE TABLE IF NOT EXISTS conversations (
     id TEXT PRIMARY KEY,                      -- Internal UUIDv7
-    platform TEXT NOT NULL,                   -- 'chatgpt' | 'claude' | 'gemini' | 'grok' | 'deepseek' | 'opencode' | 'claude_code' | 'codex' | 'cursor' | 'local_llm'
+    platform TEXT NOT NULL,                   -- 'chatgpt' | 'claude' | 'gemini' | 'grok' | 'deepseek' | 'opencode' | 'claude_code' | 'codex' | 'aider' | 'continue_dev' | 'cline' | 'roo_code' | 'kilo_code' | 'cursor' | 'local_llm'
     source_type TEXT NOT NULL,                -- 'web_extension' | 'desktop_watcher' | 'bulk_import' | 'local_api'
     external_id TEXT NOT NULL,                -- Provider's native conversation/session ID
     title TEXT NOT NULL DEFAULT 'Untitled',

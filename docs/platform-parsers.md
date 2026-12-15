@@ -33,3 +33,24 @@
 
 ## 8. Grok Web (`grok.com` / `x.com/i/grok`)
 - Intercept `/rest/app-chat/conversations/<id>` and streaming `add_response` JSON chunks. Extract `responseId`, `parentResponseId`, `sender`, `message`, and `generatedImageUrls` / `fileAttachments`.
+## 9. Aider (`.aider.chat.history.md`, one per repository)
+- Storage layout: Aider appends a Markdown transcript next to each repository. There is no global bounded directory, so this is import-only (no watcher).
+- Structure: `# aider chat started at YYYY-MM-DD HH:MM:SS` opens a session (local wall-clock, parsed as UTC), `> ` prefixed blocks at a paragraph boundary are user prompts, `#### ` headings open assistant answers, and everything else (including fenced code and Markdown blockquotes inside an answer) belongs to the current turn.
+- Map the project folder + history file name to a stable `external_id` so re-importing an updated history updates the same conversation; `workspace_path` points at the repository directory.
+
+## 10. Continue.dev (`~/.continue/sessions/*.json`)
+- Storage layout: one JSON document per chat plus an index file (`sessions.json`) that is not a session.
+- Fields: `sessionId`, `title`, `workspaceDirectory`, `history[]` where each entry wraps a `message` (`role`, `content` as a string or block array of `text` / `image`, optional `toolCalls`, `model` / `modelTitle`).
+- No per-message timestamps exist; the file modification time anchors `created_at` / `updated_at` and the history order defines the parent chain. Placeholder titles (`New Session`, `Untitled`, `New Chat`) fall back to the first prompt.
+
+## 11. Cline / Roo Code / Kilo Code (`<editor>/User/globalStorage/<extension-id>/tasks/`)
+- Storage layout: `<globalStorage>/<extension-id>/tasks/<task-id>/` containing `api_conversation_history.json`, `ui_messages.json` (older tasks) and `task_metadata.json`.
+- Extension ids: `saoudrizwan.claude-dev` -> `cline`, `rooveterinaryinc.roo-cline` -> `roo_code`, `kilocode.kilo-code` -> `kilo_code` (`-nightly` style suffixes are accepted). Editors: VS Code, Insiders, VSCodium, Cursor.
+- `api_conversation_history.json` is an Anthropic-style message array: `role` (`user` / `assistant`), `content[]` of `text`, `image` (`source.type` = `base64` or `url`), `tool_use`, `tool_result`.
+- `task_metadata.json` provides `model_usage` (first key -> `model_slug`) and `environment_history[].cwd` (last value -> `workspace_path`). `ui_messages.json` (`say` / `ask` events: `text`, `completion_result`, `user_feedback`, `tool`) is the fallback when no API history exists.
+- Numeric task ids are epoch milliseconds and double as `external_id`, so a task that keeps growing updates in place.
+
+## 12. Generic logs (`local_llm`)
+- Accepted shapes: `{ "messages": [...] }`, a bare array of role messages, an array of conversations, `{ request, response }` OpenAI pairs (including `choices[].message`), nested `conversation` / `chat` / `data` wrappers, JSONL event logs, Markdown transcripts with role headings or labels, and HTML transcripts converted to Markdown.
+- Block arrays follow the OpenAI/Anthropic conventions: `text` / `input_text` / `output_text` / `markdown`, `thinking` / `reasoning`, `image_url` / `image` / `input_image`, `input_audio` / `audio`, `tool_use` / `tool_call` / `function_call`, `tool_result` / `function_call_output`.
+- Provenance is stored in conversation metadata as `origin: generic_import`, `format` (`json` / `jsonl` / `markdown` / `html`) and an optional `app` guessed from the archive path (Open WebUI, LM Studio, AnythingLLM, Cherry Studio, Chatbox, Jan). This is the intended bucket for local AI apps whose export format changes often.

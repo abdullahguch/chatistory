@@ -26,12 +26,20 @@ const ADAPTER_LABELS: Record<string, string> = {
   opencode: "OpenCode",
   claude_code: "Claude Code",
   codex: "Codex CLI",
+  continue_dev: "Continue.dev",
+  vscode_agents: "Cline · Roo · Kilo",
 };
 
 const PLATFORMS = [
   { value: "chatgpt", label: "ChatGPT export (conversations.json)" },
   { value: "claude", label: "Claude export (conversations.json)" },
   { value: "gemini", label: "Google Takeout (MyActivity.json)" },
+  { value: "aider", label: "Aider history (.aider.chat.history.md)" },
+  { value: "continue", label: "Continue.dev sessions folder" },
+  { value: "cline", label: "Cline tasks (globalStorage)" },
+  { value: "roo_code", label: "Roo Code tasks (globalStorage)" },
+  { value: "kilo_code", label: "Kilo Code tasks (globalStorage)" },
+  { value: "local_llm", label: "Generic markdown/JSON/JSONL/HTML logs" },
 ];
 
 export function LocalSourcesPanel({
@@ -73,9 +81,10 @@ export function LocalSourcesPanel({
             Local sources
           </h2>
           <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-400">
-            Live file watchers ingest OpenCode, Claude Code and Codex CLI sessions as
-            they change. Bulk import ChatGPT, Claude and Gemini Takeout archives
-            without uploading anything off this machine.
+            Live file watchers ingest OpenCode, Claude Code, Codex CLI, Continue.dev
+            and Cline/Roo/Kilo tasks as they change. Bulk import ChatGPT, Claude,
+            Gemini Takeout, Aider histories, Continue stores and generic
+            markdown/JSON logs without uploading anything off this machine.
           </p>
         </div>
         <div className="flex items-center gap-2">

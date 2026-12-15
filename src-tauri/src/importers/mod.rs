@@ -6,10 +6,14 @@
 //! Malformed entries are recorded in [`ImportReport::errors`] and skipped so a
 //! single bad conversation never aborts a large archive import.
 
+mod aider;
 mod chatgpt;
 mod claude;
+mod continue_dev;
 mod gemini;
+mod generic;
 mod html;
+mod vscode_agents;
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -91,6 +95,12 @@ pub fn import_export(platform: Platform, path: &Path, vault: &Vault) -> Result<I
         Platform::Chatgpt => chatgpt::import(path, vault),
         Platform::Claude => claude::import(path, vault),
         Platform::Gemini => gemini::import(path, vault),
+        Platform::Aider => aider::import(path, vault),
+        Platform::ContinueDev => continue_dev::import(path, vault),
+        Platform::Cline | Platform::RooCode | Platform::KiloCode => {
+            vscode_agents::import(platform, path, vault)
+        }
+        Platform::LocalLlm => generic::import(path, vault),
         other => Err(ChatistoryError::InvalidPayload(format!(
             "no bulk importer exists for platform {other}"
         ))),

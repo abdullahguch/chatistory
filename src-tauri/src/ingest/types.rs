@@ -17,6 +17,11 @@ pub enum Platform {
     Opencode,
     ClaudeCode,
     Codex,
+    Aider,
+    ContinueDev,
+    Cline,
+    RooCode,
+    KiloCode,
     Cursor,
     LocalLlm,
 }
@@ -32,6 +37,11 @@ impl Platform {
             Self::Opencode => "opencode",
             Self::ClaudeCode => "claude_code",
             Self::Codex => "codex",
+            Self::Aider => "aider",
+            Self::ContinueDev => "continue_dev",
+            Self::Cline => "cline",
+            Self::RooCode => "roo_code",
+            Self::KiloCode => "kilo_code",
             Self::Cursor => "cursor",
             Self::LocalLlm => "local_llm",
         }

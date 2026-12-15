@@ -7,6 +7,11 @@ export type Platform =
   | 'opencode'
   | 'codex'
   | 'claude_code'
+  | 'aider'
+  | 'continue_dev'
+  | 'cline'
+  | 'roo_code'
+  | 'kilo_code'
   | 'cursor'
   | 'local_llm';
 

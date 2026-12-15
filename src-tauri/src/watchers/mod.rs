@@ -1,21 +1,25 @@
 //! Native file-system watchers for local AI coding tools.
 //!
-//! Each adapter is isolated: OpenCode session stores, Claude Code JSONL logs and
-//! Codex CLI rollout logs are watched with the `notify` crate, debounced, and normalized
-//! into [`crate::ingest::IngestConversationPayload`] values. A parse error in one
+//! Each adapter is isolated: OpenCode session stores, Claude Code JSONL logs,
+//! Codex CLI rollout logs, Continue.dev sessions and VS Code agent tasks are
+//! watched with the `notify` crate, debounced, and normalized into
+//! [`crate::ingest::IngestConversationPayload`] values. A parse error in one
 //! session is recorded in the watcher status and never stops the watcher.
 //!
-//! Watchers are started when a vault is opened and stopped when it is closed,
-//! so events are never ingested into the wrong vault.
+//! Adapters may resolve several roots (for example one `globalStorage` directory
+//! per installed editor). Watchers are started when a vault is opened and stopped
+//! when it is closed, so events are never ingested into the wrong vault.
 
 pub mod claude_code;
 pub mod codex;
+pub mod continue_dev;
 pub mod opencode;
 mod paths;
+pub mod vscode_agents;
 
 pub use paths::WatcherRoots;
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -80,13 +84,17 @@ enum AdapterKind {
     OpenCode,
     ClaudeCode,
     Codex,
+    ContinueDev,
+    VscodeAgents,
 }
 
 impl AdapterKind {
-    const ALL: [AdapterKind; 3] = [
+    const ALL: [AdapterKind; 5] = [
         AdapterKind::OpenCode,
         AdapterKind::ClaudeCode,
         AdapterKind::Codex,
+        AdapterKind::ContinueDev,
+        AdapterKind::VscodeAgents,
     ];
 
     fn name(self) -> &'static str {
@@ -94,14 +102,18 @@ impl AdapterKind {
             Self::OpenCode => "opencode",
             Self::ClaudeCode => "claude_code",
             Self::Codex => "codex",
+            Self::ContinueDev => "continue_dev",
+            Self::VscodeAgents => "vscode_agents",
         }
     }
 
-    fn root(self, roots: &WatcherRoots) -> Option<PathBuf> {
+    fn roots(self, roots: &WatcherRoots) -> Vec<PathBuf> {
         match self {
-            Self::OpenCode => roots.opencode.clone(),
-            Self::ClaudeCode => roots.claude_code.clone(),
-            Self::Codex => roots.codex.clone(),
+            Self::OpenCode => roots.opencode.iter().cloned().collect(),
+            Self::ClaudeCode => roots.claude_code.iter().cloned().collect(),
+            Self::Codex => roots.codex.iter().cloned().collect(),
+            Self::ContinueDev => roots.continue_dev.iter().cloned().collect(),
+            Self::VscodeAgents => roots.vscode_agents.clone(),
         }
     }
 
@@ -110,6 +122,8 @@ impl AdapterKind {
             Self::OpenCode => opencode::is_relevant(root, path),
             Self::ClaudeCode => claude_code::is_relevant(root, path),
             Self::Codex => codex::is_relevant(root, path),
+            Self::ContinueDev => continue_dev::is_relevant(root, path),
+            Self::VscodeAgents => vscode_agents::is_relevant(root, path),
         }
     }
 
@@ -118,6 +132,8 @@ impl AdapterKind {
             Self::OpenCode => opencode::scan_root(vault, root),
             Self::ClaudeCode => claude_code::scan_root(vault, root),
             Self::Codex => codex::scan_root(vault, root),
+            Self::ContinueDev => continue_dev::scan_root(vault, root),
+            Self::VscodeAgents => vscode_agents::scan_root(vault, root),
         }
     }
 
@@ -126,6 +142,8 @@ impl AdapterKind {
             Self::OpenCode => opencode::ingest_file(vault, root, path),
             Self::ClaudeCode => claude_code::ingest_file(vault, root, path),
             Self::Codex => codex::ingest_file(vault, root, path),
+            Self::ContinueDev => continue_dev::ingest_file(vault, path),
+            Self::VscodeAgents => vscode_agents::ingest_file(vault, root, path),
         }
     }
 }
@@ -147,7 +165,7 @@ impl WatcherManager {
     pub fn start(vault: VaultHandle, roots: WatcherRoots) -> Self {
         let workers = AdapterKind::ALL
             .into_iter()
-            .map(|kind| spawn_worker(kind, kind.root(&roots), vault.clone()))
+            .map(|kind| spawn_worker(kind, kind.roots(&roots), vault.clone()))
             .collect();
 
         Self { workers }
@@ -206,20 +224,35 @@ fn poisoned_status(status: &Arc<Mutex<WatcherStatus>>) -> WatcherStatus {
     }
 }
 
-fn spawn_worker(kind: AdapterKind, root: Option<PathBuf>, vault: VaultHandle) -> Worker {
+fn spawn_worker(kind: AdapterKind, roots: Vec<PathBuf>, vault: VaultHandle) -> Worker {
     // Resolve symlinks and macOS `/var` -> `/private/var` prefixes up front so
-    // event paths delivered by notify compare equal to the watched root.
-    let root = root.map(|path| std::fs::canonicalize(&path).unwrap_or(path));
-    let initial_error = match &root {
+    // event paths delivered by notify compare equal to the watched roots.
+    let roots: Vec<PathBuf> = roots
+        .into_iter()
+        .map(|path| std::fs::canonicalize(&path).unwrap_or(path))
+        .collect();
+
+    let root_label = if roots.is_empty() {
+        None
+    } else {
+        Some(
+            roots
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(" · "),
+        )
+    };
+    let initial_error = match roots.first() {
         None => Some("session directory could not be resolved".to_string()),
-        Some(path) if !path.is_dir() => {
-            Some(format!("waiting for session directory {}", path.display()))
+        Some(first) if !roots.iter().any(|path| path.is_dir()) => {
+            Some(format!("waiting for session directory {}", first.display()))
         }
         Some(_) => None,
     };
     let status = Arc::new(Mutex::new(WatcherStatus {
         adapter: kind.name().to_string(),
-        root: root.as_ref().map(|path| path.display().to_string()),
+        root: root_label,
         running: false,
         files_processed: 0,
         conversations_ingested: 0,
@@ -229,20 +262,20 @@ fn spawn_worker(kind: AdapterKind, root: Option<PathBuf>, vault: VaultHandle) ->
     }));
     let shutdown = Arc::new(AtomicBool::new(false));
 
-    let Some(root) = root else {
+    if roots.is_empty() {
         return Worker {
             status,
             shutdown,
             handle: None,
         };
-    };
+    }
 
     let thread_status = Arc::clone(&status);
     let thread_shutdown = Arc::clone(&shutdown);
     let handle = thread::Builder::new()
         .name(format!("chatistory-watch-{}", kind.name()))
         .spawn(move || {
-            run_worker(kind, root, vault, thread_status, thread_shutdown);
+            run_worker(kind, roots, vault, thread_status, thread_shutdown);
         })
         .ok();
 
@@ -255,87 +288,107 @@ fn spawn_worker(kind: AdapterKind, root: Option<PathBuf>, vault: VaultHandle) ->
 
 fn run_worker(
     kind: AdapterKind,
-    root: PathBuf,
+    roots: Vec<PathBuf>,
     vault: VaultHandle,
     status: Arc<Mutex<WatcherStatus>>,
     shutdown: Arc<AtomicBool>,
 ) {
     let (sender, receiver) = mpsc::channel::<PathBuf>();
-    let mut watcher: Option<RecommendedWatcher> = None;
-    let mut scanned = false;
+    let mut watchers: Vec<(PathBuf, RecommendedWatcher)> = Vec::new();
+    let mut scanned: HashSet<PathBuf> = HashSet::new();
     let mut pending: HashSet<PathBuf> = HashSet::new();
     let mut last_event: Option<Instant> = None;
+    let mut waiting: Option<String> = None;
+    let mut waiting_initialized = false;
 
     while !shutdown.load(Ordering::Relaxed) {
-        if watcher.is_none() {
-            if root.is_dir() {
-                match attach_watcher(&root, sender.clone()) {
-                    Ok(attached) => {
-                        watcher = Some(attached);
-                        scanned = false;
-                        update_status(&status, |state| {
-                            state.running = true;
-                            state.last_error = None;
-                        });
-                    }
-                    Err(error) => {
-                        update_status(&status, |state| {
-                            state.running = false;
-                            state.last_error = Some(truncate_error(&error));
-                        });
-                    }
-                }
-            } else {
-                update_status(&status, |state| {
-                    state.running = false;
-                    state.last_error =
-                        Some(format!("waiting for session directory {}", root.display()));
-                });
-            }
-
-            if watcher.is_none() {
-                if !sleep_interruptible(&shutdown, Duration::from_millis(150), ROOT_RETRY) {
-                    break;
-                }
+        // Attach watchers for every root that exists and is not attached yet.
+        for root in roots.iter() {
+            if watchers.iter().any(|(path, _)| path == root) {
                 continue;
+            }
+            if !root.is_dir() {
+                continue;
+            }
+            match attach_watcher(root, sender.clone()) {
+                Ok(watcher) => watchers.push((root.clone(), watcher)),
+                Err(error) => {
+                    update_status(&status, |state| {
+                        state.running = false;
+                        state.last_error = Some(truncate_error(&error));
+                    });
+                }
             }
         }
 
-        if !scanned {
-            scanned = true;
-            perform_initial_scan(kind, &root, &vault, &status);
+        // Drop watchers for roots that disappeared (editor uninstalled/moved).
+        let attached_before = watchers.len();
+        watchers.retain(|(root, _)| root.is_dir());
+        if watchers.len() != attached_before {
+            scanned.retain(|root| watchers.iter().any(|(path, _)| path == root));
+            if watchers.is_empty() {
+                pending.clear();
+                last_event = None;
+            }
+        }
+
+        let current_waiting = if watchers.is_empty() {
+            Some(match roots.first() {
+                Some(first) => format!("waiting for session directory {}", first.display()),
+                None => "session directory could not be resolved".to_string(),
+            })
+        } else {
+            None
+        };
+        // Compare against the last published state, not the initial `None`
+        // sentinel: a worker whose roots exist attaches on its first tick, so
+        // `current_waiting` is already `None` and a plain equality check would
+        // leave `running` false forever.
+        if !waiting_initialized || current_waiting != waiting {
+            let message = current_waiting.clone();
+            update_status(&status, |state| {
+                state.running = message.is_none();
+                if let Some(message) = message {
+                    state.last_error = Some(truncate_error(&message));
+                } else {
+                    state.last_error = None;
+                }
+            });
+            waiting = current_waiting;
+            waiting_initialized = true;
+        }
+
+        // Initial scan for roots that just became available.
+        for root in roots.iter() {
+            if !watchers.iter().any(|(path, _)| path == root) {
+                continue;
+            }
+            if scanned.insert(root.clone()) {
+                perform_initial_scan(kind, root, &vault, &status);
+            }
+        }
+
+        if watchers.is_empty() {
+            if !sleep_interruptible(&shutdown, Duration::from_millis(150), ROOT_RETRY) {
+                break;
+            }
+            continue;
         }
 
         match receiver.recv_timeout(TICK) {
             Ok(path) => {
-                if kind.is_relevant(&root, &path) {
+                if roots.iter().any(|root| kind.is_relevant(root, &path)) {
                     pending.insert(path);
                     last_event = Some(Instant::now());
                 }
             }
-            Err(RecvTimeoutError::Timeout) => {
-                if !root.is_dir() {
-                    // The directory disappeared (e.g. tool uninstalled or moved).
-                    watcher = None;
-                    scanned = false;
-                    pending.clear();
-                    last_event = None;
-                    update_status(&status, |state| {
-                        state.running = false;
-                        state.last_error = Some(format!(
-                            "session directory {} is no longer available",
-                            root.display()
-                        ));
-                    });
-                    continue;
-                }
-            }
+            Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
 
         let debounce_elapsed = last_event.is_some_and(|instant| instant.elapsed() >= DEBOUNCE);
         if !pending.is_empty() && debounce_elapsed {
-            process_pending(kind, &root, &vault, &status, &mut pending);
+            process_pending(kind, &roots, &vault, &status, &mut pending);
             last_event = None;
         }
     }
@@ -410,24 +463,30 @@ fn perform_initial_scan(
 
 fn process_pending(
     kind: AdapterKind,
-    root: &Path,
+    roots: &[PathBuf],
     vault: &VaultHandle,
     status: &Arc<Mutex<WatcherStatus>>,
     pending: &mut HashSet<PathBuf>,
 ) {
-    let mut paths: Vec<PathBuf> = pending
-        .drain()
-        .filter(|path| kind.is_relevant(root, path))
-        .collect();
+    let mut paths: Vec<PathBuf> = pending.drain().collect();
     paths.sort();
+    paths.retain(|path| roots.iter().any(|root| kind.is_relevant(root, path)));
 
     let mut files = 0u64;
     let mut conversations = 0u64;
     let mut messages = 0u64;
     let mut last_error: Option<String> = None;
+    let mut overflow: VecDeque<PathBuf> = VecDeque::new();
 
     let _ = vault.with_vault(|vault| {
-        for path in paths.iter().take(MAX_BATCH) {
+        for (index, path) in paths.iter().enumerate() {
+            if index >= MAX_BATCH {
+                overflow.push_back(path.clone());
+                continue;
+            }
+            let Some(root) = roots.iter().find(|root| path.starts_with(root)) else {
+                continue;
+            };
             match kind.ingest_path(vault, root, path) {
                 Ok((conversation_count, message_count)) => {
                     files += 1;
@@ -459,10 +518,8 @@ fn process_pending(
 
     // Leave overflow for the next debounce cycle rather than blocking the
     // worker for an unbounded amount of time; re-queue the paths.
-    if paths.len() > MAX_BATCH {
-        for path in paths.into_iter().skip(MAX_BATCH) {
-            pending.insert(path);
-        }
+    for path in overflow {
+        pending.insert(path);
     }
 }
 
@@ -490,6 +547,32 @@ mod tests {
         assert_eq!(AdapterKind::OpenCode.name(), "opencode");
         assert_eq!(AdapterKind::ClaudeCode.name(), "claude_code");
         assert_eq!(AdapterKind::Codex.name(), "codex");
+        assert_eq!(AdapterKind::ContinueDev.name(), "continue_dev");
+        assert_eq!(AdapterKind::VscodeAgents.name(), "vscode_agents");
+    }
+
+    #[test]
+    fn adapters_resolve_their_roots() {
+        let roots = WatcherRoots::custom(
+            Some(PathBuf::from("/tmp/opencode")),
+            Some(PathBuf::from("/tmp/claude")),
+        )
+        .with_codex(Some(PathBuf::from("/tmp/codex")))
+        .with_continue_dev(Some(PathBuf::from("/tmp/continue")))
+        .with_vscode_agents(vec![PathBuf::from("/tmp/vscode")]);
+
+        assert_eq!(
+            AdapterKind::OpenCode.roots(&roots),
+            vec![PathBuf::from("/tmp/opencode")]
+        );
+        assert_eq!(
+            AdapterKind::ContinueDev.roots(&roots),
+            vec![PathBuf::from("/tmp/continue")]
+        );
+        assert_eq!(
+            AdapterKind::VscodeAgents.roots(&roots),
+            vec![PathBuf::from("/tmp/vscode")]
+        );
     }
 
     #[test]

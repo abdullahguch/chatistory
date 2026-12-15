@@ -9,7 +9,8 @@ use chatistory_lib::importers::{import_export, ImportReport};
 use chatistory_lib::ingest::Platform;
 use chatistory_lib::vault::{Vault, VaultHandle};
 use chatistory_lib::watchers::{
-    claude_code, codex, opencode, WatcherManager, WatcherRoots, WatcherStatusReport,
+    claude_code, codex, continue_dev, opencode, vscode_agents, WatcherManager, WatcherRoots,
+    WatcherStatusReport,
 };
 
 fn fixture_root(name: &str) -> PathBuf {
@@ -537,6 +538,226 @@ fn codex_isolates_malformed_lines_and_falls_back_to_event_messages() {
 }
 
 // ---------------------------------------------------------------------------
+// Continue.dev watcher adapter
+// ---------------------------------------------------------------------------
+
+fn continue_session(id: &str, title: &str) -> serde_json::Value {
+    serde_json::json!({
+        "sessionId": id,
+        "title": title,
+        "workspaceDirectory": "/Users/demo/app",
+        "history": [
+            { "message": { "role": "user", "content": [{ "type": "text", "text": "Explain this repo" }] } },
+            { "message": {
+                "role": "assistant",
+                "content": "It is a Rust app.",
+                "modelTitle": "qwen2.5-coder",
+                "toolCalls": [{
+                    "function": { "name": "readFile", "arguments": "{\"path\":\"Cargo.toml\"}" }
+                }]
+            } }
+        ]
+    })
+}
+
+#[test]
+fn continue_dev_scan_imports_sessions_and_skips_index_files() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let root = directory.path().join("sessions");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("continue-1.json"),
+        serde_json::to_vec(&continue_session("continue-1", "Continue live test")).unwrap(),
+    )
+    .unwrap();
+    // The store keeps an index file next to the sessions; it is not a session.
+    fs::write(root.join("sessions.json"), b"[]").unwrap();
+
+    let (_vault_dir, vault) = temp_vault();
+    let scan = continue_dev::scan_root(&vault, &root);
+    assert!(scan.errors.is_empty(), "errors: {:?}", scan.errors);
+    assert_eq!(scan.conversations, 1);
+    assert_eq!(scan.messages, 2);
+
+    let conversations = conversation_platforms_and_sources(vault.db());
+    assert_eq!(
+        conversations,
+        vec![(
+            "continue_dev".to_string(),
+            "desktop_watcher".to_string(),
+            "continue-1".to_string()
+        )]
+    );
+
+    let messages = messages_by_external_id(vault.db());
+    assert!(messages["continue-1:msg-0"].contains("Explain this repo"));
+    assert!(messages["continue-1:msg-1"].contains("**Tool call: readFile**"));
+
+    let parents = parents_by_external_id(vault.db());
+    assert_eq!(parents["continue-1:msg-0"], None);
+    assert_eq!(
+        parents["continue-1:msg-1"].as_deref(),
+        Some("continue-1:msg-0")
+    );
+
+    let (title, workspace, model): (String, Option<String>, Option<String>) = vault
+        .db()
+        .with_connection(|conn| {
+            Ok(conn.query_row(
+                "SELECT title, workspace_path, model_slug FROM conversations",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(title, "Continue live test");
+    assert_eq!(workspace.as_deref(), Some("/Users/demo/app"));
+    assert_eq!(model.as_deref(), Some("qwen2.5-coder"));
+
+    let again = continue_dev::scan_root(&vault, &root);
+    assert_eq!(again.conversations, 1);
+    assert_eq!(vault.db().stats().unwrap().messages, 2);
+}
+
+// ---------------------------------------------------------------------------
+// Cline / Roo Code / Kilo Code watcher adapter
+// ---------------------------------------------------------------------------
+
+/// Write one agent task under `<globalStorage>/<extension>/tasks/<id>/`.
+fn write_cline_task(global_storage: &Path, extension: &str, task_id: &str) {
+    let task = global_storage.join(extension).join("tasks").join(task_id);
+    fs::create_dir_all(&task).unwrap();
+
+    let history = serde_json::json!([
+        { "role": "user", "content": [{ "type": "text", "text": "Add a changelog" }] },
+        { "role": "assistant", "content": [
+            { "type": "text", "text": "Reading the repo first." },
+            { "type": "tool_use", "id": "t1", "name": "readFile", "input": { "path": "README.md" } }
+        ] },
+        { "role": "user", "content": [
+            { "type": "text", "text": "Here is the screenshot" },
+            {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": "image/png",
+                    "data": "aGVsbG8gc2NyZWVuc2hvdA=="
+                }
+            }
+        ] }
+    ]);
+    fs::write(
+        task.join("api_conversation_history.json"),
+        serde_json::to_vec(&history).unwrap(),
+    )
+    .unwrap();
+
+    let metadata = serde_json::json!({
+        "model_usage": { "anthropic/claude-sonnet-4": { "tokensIn": 10 } },
+        "environment_history": [{ "cwd": "/Users/demo/app" }]
+    });
+    fs::write(
+        task.join("task_metadata.json"),
+        serde_json::to_vec(&metadata).unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn vscode_agents_scan_detects_variants_and_stores_inline_images() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let root = directory.path().join("globalStorage");
+    write_cline_task(&root, "saoudrizwan.claude-dev", "1751234567890");
+    write_cline_task(&root, "rooveterinaryinc.roo-cline", "1751234567891");
+    write_cline_task(&root, "kilocode.kilo-code-nightly", "task-uuid-1");
+
+    let (_vault_dir, vault) = temp_vault();
+    let scan = vscode_agents::scan_root(&vault, &root);
+    assert!(scan.errors.is_empty(), "errors: {:?}", scan.errors);
+    assert_eq!(scan.conversations, 3);
+
+    let conversations = conversation_platforms_and_sources(vault.db());
+    let platforms: Vec<&str> = conversations
+        .iter()
+        .map(|(platform, _, _)| platform.as_str())
+        .collect();
+    assert_eq!(platforms, vec!["cline", "roo_code", "kilo_code"]);
+    assert!(conversations
+        .iter()
+        .all(|(_, source, _)| source == "desktop_watcher"));
+
+    let messages = messages_by_external_id(vault.db());
+    assert_eq!(messages.len(), 9);
+    assert!(messages["1751234567890:msg-1"].contains("**Tool call: readFile**"));
+
+    let parents = parents_by_external_id(vault.db());
+    assert_eq!(parents["1751234567890:msg-0"], None);
+    assert_eq!(
+        parents["1751234567890:msg-1"].as_deref(),
+        Some("1751234567890:msg-0")
+    );
+    assert_eq!(
+        parents["1751234567890:msg-2"].as_deref(),
+        Some("1751234567890:msg-1")
+    );
+
+    let (title, workspace, model): (String, Option<String>, Option<String>) = vault
+        .db()
+        .with_connection(|conn| {
+            Ok(conn.query_row(
+                "SELECT title, workspace_path, model_slug FROM conversations
+                 WHERE platform = 'cline'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(title, "Add a changelog");
+    assert_eq!(workspace.as_deref(), Some("/Users/demo/app"));
+    assert_eq!(model.as_deref(), Some("anthropic/claude-sonnet-4"));
+
+    let assets = asset_rows(vault.db());
+    assert_eq!(assets.len(), 3);
+    assert!(assets.iter().all(|asset| asset.2 == "completed"));
+    assert!(assets[0].0.starts_with("assets/cline/"));
+    let bytes = fs::read(vault.root().join(&assets[0].0)).unwrap();
+    assert_eq!(bytes, b"hello screenshot");
+
+    let again = vscode_agents::scan_root(&vault, &root);
+    assert_eq!(again.conversations, 3);
+    assert_eq!(vault.db().stats().unwrap().messages, 9);
+}
+
+#[test]
+fn vscode_agents_falls_back_to_ui_messages_for_old_tasks() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let task = directory
+        .path()
+        .join("globalStorage/saoudrizwan.claude-dev/tasks/legacy");
+    fs::create_dir_all(&task).unwrap();
+    let ui_messages = serde_json::json!([
+        { "ts": 1_751_234_567_000i64, "say": "text", "text": "Hello from old Cline" },
+        { "ts": 1_751_234_568_000i64, "say": "user_feedback", "text": "And a follow-up" },
+        { "ts": 1_751_234_569_000i64, "say": "api_req_started", "text": "{}" }
+    ]);
+    fs::write(
+        task.join("ui_messages.json"),
+        serde_json::to_vec(&ui_messages).unwrap(),
+    )
+    .unwrap();
+
+    let (_vault_dir, vault) = temp_vault();
+    let scan = vscode_agents::scan_root(&vault, &directory.path().join("globalStorage"));
+    assert!(scan.errors.is_empty(), "errors: {:?}", scan.errors);
+    assert_eq!(scan.conversations, 1);
+
+    let roles = roles_by_external_id(vault.db());
+    assert_eq!(roles["legacy:msg-0"], "assistant");
+    assert_eq!(roles["legacy:msg-1"], "user");
+    assert_eq!(vault.db().stats().unwrap().messages, 2);
+}
+
+// ---------------------------------------------------------------------------
 // Real notify watcher manager
 // ---------------------------------------------------------------------------
 
@@ -546,9 +767,20 @@ fn watcher_manager_scans_on_start_and_picks_up_new_files() {
     let opencode_root = directory.path().join("opencode");
     let claude_root = directory.path().join("claude/projects");
     let codex_root = directory.path().join("codex/sessions");
+    let continue_root = directory.path().join("continue/sessions");
+    let vscode_root = directory.path().join("Code/User/globalStorage");
     copy_dir(&fixture_root("opencode"), &opencode_root);
     copy_dir(&fixture_root("codex/sessions"), &codex_root);
     fs::create_dir_all(&claude_root).unwrap();
+    fs::create_dir_all(&continue_root).unwrap();
+    fs::create_dir_all(&vscode_root).unwrap();
+
+    fs::write(
+        continue_root.join("continue-live.json"),
+        serde_json::to_vec(&continue_session("continue-live", "Live Continue session")).unwrap(),
+    )
+    .unwrap();
+    write_cline_task(&vscode_root, "saoudrizwan.claude-dev", "1751234567890");
 
     let vault = Vault::create(directory.path().join("vault")).expect("create vault");
     let handle = VaultHandle::new();
@@ -557,13 +789,15 @@ fn watcher_manager_scans_on_start_and_picks_up_new_files() {
     let roots = || {
         WatcherRoots::custom(Some(opencode_root.clone()), Some(claude_root.clone()))
             .with_codex(Some(codex_root.clone()))
+            .with_continue_dev(Some(continue_root.clone()))
+            .with_vscode_agents(vec![vscode_root.clone()])
     };
 
     let manager = WatcherManager::start(handle.clone(), roots());
 
     let initial = wait_for(Duration::from_secs(8), || {
         handle
-            .with_vault(|vault| Ok(vault.db().stats()?.conversations >= 3))
+            .with_vault(|vault| Ok(vault.db().stats()?.conversations >= 5))
             .unwrap_or(false)
     });
     if !initial {
@@ -578,9 +812,20 @@ fn watcher_manager_scans_on_start_and_picks_up_new_files() {
         );
     }
 
+    // Workers flip `running` on their first tick; give the last one a moment.
+    let all_running = wait_for(Duration::from_secs(5), || {
+        manager.status().iter().all(|watcher| watcher.running)
+    });
     let status = manager.status();
-    assert_eq!(status.len(), 3);
-    assert!(status.iter().all(|watcher| watcher.running));
+    assert_eq!(status.len(), 5);
+    assert!(
+        all_running,
+        "watchers did not report running: {}",
+        summarize_status(&WatcherStatusReport {
+            watchers: status.clone(),
+            error: None,
+        })
+    );
 
     // Add a brand-new Claude Code session while the watcher is live.
     let project = claude_root.join("-Users-demo-app");
@@ -595,10 +840,22 @@ fn watcher_manager_scans_on_start_and_picks_up_new_files() {
 
     let picked_up = wait_for(Duration::from_secs(8), || {
         handle
-            .with_vault(|vault| Ok(vault.db().stats()?.conversations >= 4))
+            .with_vault(|vault| Ok(vault.db().stats()?.conversations >= 6))
             .unwrap_or(false)
     });
-    assert!(picked_up, "live JSONL session was not ingested");
+    if !picked_up {
+        let status = WatcherStatusReport {
+            watchers: manager.status(),
+            error: None,
+        };
+        let conversations = handle
+            .with_vault(|vault| Ok(conversation_platforms_and_sources(vault.db())))
+            .unwrap();
+        panic!(
+            "live JSONL session was not ingested: {} conversations={conversations:?}",
+            summarize_status(&status)
+        );
+    }
 
     // Appending to an OpenCode part must re-ingest the existing session
     // idempotently without creating a duplicate conversation.
@@ -636,13 +893,13 @@ fn watcher_manager_scans_on_start_and_picks_up_new_files() {
     );
 
     let stats = handle.with_vault(|vault| vault.db().stats()).unwrap();
-    assert_eq!(stats.conversations, 4);
-    assert_eq!(stats.assets, 2);
+    assert_eq!(stats.conversations, 6);
+    assert_eq!(stats.assets, 3);
 
     manager.stop();
 
     let stopped = handle.with_vault(|vault| vault.db().stats()).unwrap();
-    assert_eq!(stopped.conversations, 4);
+    assert_eq!(stopped.conversations, 6);
 }
 
 #[test]
@@ -657,7 +914,7 @@ fn watcher_manager_reports_missing_roots_and_stops_cleanly() {
         WatcherRoots::custom(Some(directory.path().join("missing-opencode")), None),
     );
     let status = manager.status();
-    assert_eq!(status.len(), 3);
+    assert_eq!(status.len(), 5);
     assert!(status
         .iter()
         .all(|watcher| !watcher.running && watcher.last_error.is_some()));
@@ -913,6 +1170,229 @@ fn bulk_import_accepts_direct_file_paths_and_rejects_unsupported_platforms() {
         &vault,
     );
     assert!(missing.is_err());
+}
+
+#[test]
+fn aider_import_normalizes_history_files_and_is_idempotent() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let repo = directory.path().join("demo-repo");
+    fs::create_dir_all(&repo).unwrap();
+    let history = "\
+# aider chat started at 2025-01-02 10:00:00
+
+> Add a date parser
+
+#### Here is a parser:
+
+```python
+def parse(value):
+    return value
+```
+
+> Now rename it
+
+#### Renamed.
+";
+    fs::write(repo.join(".aider.chat.history.md"), history).unwrap();
+
+    let (_vault_dir, vault) = temp_vault();
+    let report = import_export(Platform::Aider, directory.path(), &vault).expect("import aider");
+    assert_report_matches(&report, "aider");
+    assert_eq!(report.conversations_seen, 1);
+    assert_eq!(report.conversations_imported, 1);
+    assert_eq!(report.messages_inserted, 4);
+    assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+
+    let conversations = conversation_platforms_and_sources(vault.db());
+    assert_eq!(conversations.len(), 1);
+    assert_eq!(conversations[0].0, "aider");
+    assert_eq!(conversations[0].1, "bulk_import");
+
+    let messages = messages_by_external_id(vault.db());
+    let ids: Vec<&String> = messages.keys().collect();
+    assert_eq!(ids.len(), 4);
+    let first_user = messages
+        .values()
+        .find(|text| text.contains("Add a date parser"))
+        .expect("first prompt");
+    assert!(first_user.starts_with("Add a date parser"));
+
+    let parents = parents_by_external_id(vault.db());
+    all_parents_form_a_chain(&parents);
+
+    let (title, workspace): (String, Option<String>) = vault
+        .db()
+        .with_connection(|conn| {
+            Ok(conn.query_row(
+                "SELECT title, workspace_path FROM conversations",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(title, "Add a date parser");
+    assert!(workspace.unwrap().ends_with("demo-repo"));
+
+    let created: i64 = vault
+        .db()
+        .with_connection(|conn| {
+            Ok(conn.query_row("SELECT created_at FROM conversations", [], |row| row.get(0))?)
+        })
+        .unwrap();
+    assert_eq!(created, 1_735_812_000_000);
+
+    let second = import_export(Platform::Aider, directory.path(), &vault).expect("re-import");
+    assert_eq!(second.created_conversations, 0);
+    assert_eq!(second.messages_unchanged, 4);
+    assert_eq!(vault.db().stats().unwrap().conversations, 1);
+
+    let missing = import_export(
+        Platform::Aider,
+        &directory.path().join("no-aider-history"),
+        &vault,
+    );
+    assert!(missing.is_err());
+}
+
+#[test]
+fn generic_import_handles_markdown_jsonl_html_and_openai_logs() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let root = directory.path().join("exports");
+    let open_webui = root.join("open-webui");
+    fs::create_dir_all(&open_webui).unwrap();
+
+    fs::write(
+        root.join("transcript.md"),
+        "## User\nWhy is the sky blue?\n\n## Assistant\nRayleigh scattering.\n```js\n// not a role\n```\n",
+    )
+    .unwrap();
+
+    let jsonl = [
+        serde_json::json!({ "role": "user", "content": "Group these" }),
+        serde_json::json!({ "role": "assistant", "content": "Grouped." }),
+    ];
+    let mut lines = String::new();
+    for line in jsonl {
+        lines.push_str(&serde_json::to_string(&line).unwrap());
+        lines.push('\n');
+    }
+    fs::write(root.join("chat.jsonl"), lines).unwrap();
+
+    fs::write(
+        open_webui.join("conversation.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "id": "owui-1",
+            "title": "Open WebUI chat",
+            "created_at": 1_700_000_000,
+            "messages": [
+                { "role": "user", "content": "ping" },
+                { "role": "assistant", "content": "pong" }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    fs::write(
+        root.join("page.html"),
+        "<div><b>User:</b> <p>html question</p><b>Assistant:</b><p>html answer</p></div>",
+    )
+    .unwrap();
+
+    let (_vault_dir, vault) = temp_vault();
+    let report = import_export(Platform::LocalLlm, &root, &vault).expect("import generic");
+    assert_report_matches(&report, "local_llm");
+    assert_eq!(report.conversations_seen, 4);
+    assert_eq!(report.conversations_imported, 4);
+    assert_eq!(report.skipped, 0);
+    assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+
+    let conversations = conversation_platforms_and_sources(vault.db());
+    assert_eq!(conversations.len(), 4);
+    assert!(conversations
+        .iter()
+        .all(|(platform, source, _)| platform == "local_llm" && source == "bulk_import"));
+
+    let messages = messages_by_external_id(vault.db());
+    assert_eq!(messages.len(), 8);
+    assert!(messages
+        .values()
+        .any(|text| text.contains("Rayleigh scattering")));
+
+    let formats: Vec<(String, String)> = vault
+        .db()
+        .with_connection(|conn| {
+            let mut statement =
+                conn.prepare("SELECT title, metadata_json FROM conversations ORDER BY title")?;
+            let rows = statement.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            let mut result = Vec::new();
+            for row in rows {
+                result.push(row?);
+            }
+            Ok(result)
+        })
+        .unwrap();
+    assert!(formats
+        .iter()
+        .any(|(title, metadata)| title == "Open WebUI chat"
+            && metadata.contains("\"app\":\"open_webui\"")
+            && metadata.contains("\"format\":\"json\"")));
+    assert!(formats
+        .iter()
+        .any(|(_, metadata)| metadata.contains("\"format\":\"jsonl\"")));
+
+    let second = import_export(Platform::LocalLlm, &root, &vault).expect("re-import");
+    assert_eq!(second.created_conversations, 0);
+    assert_eq!(second.messages_inserted, 0);
+    assert_eq!(vault.db().stats().unwrap().conversations, 4);
+}
+
+#[test]
+fn continue_dev_and_vscode_agent_importers_accept_copied_stores() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let sessions = directory.path().join("continue/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::write(
+        sessions.join("continue-2.json"),
+        serde_json::to_vec(&continue_session("continue-2", "Bulk Continue")).unwrap(),
+    )
+    .unwrap();
+
+    let global_storage = directory.path().join("globalStorage");
+    write_cline_task(&global_storage, "saoudrizwan.claude-dev", "1751234567890");
+    write_cline_task(&global_storage, "kilocode.kilo-code", "1751234567891");
+
+    let (_vault_dir, vault) = temp_vault();
+
+    let report =
+        import_export(Platform::ContinueDev, &sessions, &vault).expect("import continue store");
+    assert_report_matches(&report, "continue_dev");
+    assert_eq!(report.conversations_imported, 1);
+
+    // Selecting Cline must not pull in the Kilo Code task in the same folder.
+    let report =
+        import_export(Platform::Cline, &global_storage, &vault).expect("import cline tasks");
+    assert_report_matches(&report, "cline");
+    assert_eq!(report.conversations_seen, 1);
+    assert_eq!(report.conversations_imported, 1);
+
+    let report =
+        import_export(Platform::KiloCode, &global_storage, &vault).expect("import kilo tasks");
+    assert_report_matches(&report, "kilo_code");
+    assert_eq!(report.conversations_imported, 1);
+
+    let platforms: Vec<String> = conversation_platforms_and_sources(vault.db())
+        .into_iter()
+        .map(|(platform, _, _)| platform)
+        .collect();
+    assert_eq!(platforms, vec!["cline", "kilo_code", "continue_dev"]);
+}
+
+fn all_parents_form_a_chain(parents: &HashMap<String, Option<String>>) {
+    let roots = parents.values().filter(|parent| parent.is_none()).count();
+    assert_eq!(roots, 1, "expected exactly one root: {parents:?}");
 }
 
 fn copy_dir(source: &Path, target: &Path) {

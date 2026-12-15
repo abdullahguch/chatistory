@@ -7,6 +7,11 @@ const PLATFORM_LABELS: Record<string, string> = {
   codex: "Codex",
   opencode: "OpenCode",
   claude_code: "Claude Code",
+  aider: "Aider",
+  continue_dev: "Continue",
+  cline: "Cline",
+  roo_code: "Roo Code",
+  kilo_code: "Kilo Code",
   cursor: "Cursor",
   local_llm: "Local LLM",
 };

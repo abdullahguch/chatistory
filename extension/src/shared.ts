@@ -125,8 +125,20 @@ export function platformDisplayName(platform: string | null | undefined): string
       return "DeepSeek";
     case "opencode":
       return "OpenCode";
+    case "codex":
+      return "Codex CLI";
     case "claude_code":
       return "Claude Code";
+    case "aider":
+      return "Aider";
+    case "continue_dev":
+      return "Continue.dev";
+    case "cline":
+      return "Cline";
+    case "roo_code":
+      return "Roo Code";
+    case "kilo_code":
+      return "Kilo Code";
     case "cursor":
       return "Cursor";
     case "local_llm":
