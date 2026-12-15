@@ -1,0 +1,5 @@
+{"type":"summary","summary":"Refactor the parser","leafUuid":"u-2"}
+{"type":"user","uuid":"u-1","parentUuid":null,"timestamp":"2024-05-01T12:00:00.000Z","message":{"role":"user","content":"Refactor the parser to use serde."}}
+{"type":"assistant","uuid":"a-1","parentUuid":"u-1","timestamp":"2024-05-01T12:00:05.500Z","message":{"role":"assistant","model":"claude-3-7-sonnet","content":[{"type":"thinking","thinking":"Split into modules."},{"type":"text","text":"I'll split it into modules."},{"type":"tool_use","id":"tool-1","name":"Read","input":{"file_path":"src/parser.rs"}}]}}
+{"type":"user","uuid":"t-1","parentUuid":"a-1","timestamp":"2024-05-01T12:00:06Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool-1","content":"fn parse() {}"}]}}
+{"type":"user","uuid":"u-2","parentUuid":"a-1","timestamp":"2024-05-01T12:01:00Z","message":{"role":"user","content":[{"type":"text","text":"Also add tests."}]}}

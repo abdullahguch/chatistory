@@ -1,0 +1,8 @@
+{
+  "id": "msg_02_assistant",
+  "sessionID": "ses_01",
+  "role": "assistant",
+  "parentID": "msg_01_user",
+  "modelID": "claude-sonnet-4",
+  "time": { "created": 1700000002000 }
+}

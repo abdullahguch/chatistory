@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Chatistory Bridge</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family:
+          ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        width: 336px;
+        margin: 0;
+        background: #0b0e19;
+        color: #e8ecf7;
+      }
+      .popup {
+        padding: 14px;
+      }
+      .header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+      }
+      .logo {
+        display: grid;
+        place-items: center;
+        width: 30px;
+        height: 30px;
+        border-radius: 9px;
+        background: rgba(240, 179, 90, 0.14);
+        border: 1px solid rgba(240, 179, 90, 0.35);
+        color: #f0b35a;
+        font-size: 15px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 650;
+        letter-spacing: -0.01em;
+      }
+      .subtitle {
+        margin: 1px 0 0;
+        font-size: 10px;
+        color: #7d8bb3;
+      }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 4px 8px;
+        border-radius: 999px;
+        font-size: 10px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .badge.supported {
+        background: rgba(52, 211, 153, 0.12);
+        border: 1px solid rgba(52, 211, 153, 0.3);
+        color: #6ee7b7;
+      }
+      .badge.unsupported {
+        background: rgba(125, 139, 179, 0.1);
+        border: 1px solid rgba(125, 139, 179, 0.25);
+        color: #8c9ac0;
+      }
+      .lede {
+        margin: 10px 0 12px;
+        font-size: 11px;
+        line-height: 1.5;
+        color: #7d8bb3;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 10px;
+        color: #c3cce6;
+      }
+      .card {
+        margin-top: 10px;
+        padding: 11px;
+        border-radius: 12px;
+        border: 1px solid rgba(255, 255, 255, 0.07);
+        background: rgba(255, 255, 255, 0.03);
+      }
+      h2 {
+        margin: 0;
+        font-size: 11px;
+        font-weight: 600;
+        color: #cbd5e8;
+      }
+      .conn-row {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        margin-bottom: 9px;
+        font-size: 11px;
+        color: #aeb9d6;
+        line-height: 1.4;
+      }
+      .dot {
+        width: 8px;
+        height: 8px;
+        flex: 0 0 auto;
+        border-radius: 50%;
+        background: #56617f;
+      }
+      .dot.pending {
+        background: #f0b35a;
+      }
+      .dot.ok {
+        background: #34d399;
+        box-shadow: 0 0 8px rgba(52, 211, 153, 0.6);
+      }
+      .dot.warn {
+        background: #fbbf24;
+      }
+      .dot.error {
+        background: #f87171;
+      }
+      label {
+        display: block;
+        margin-top: 9px;
+        font-size: 10px;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: #7d8bb3;
+      }
+      input[type="number"],
+      input[type="password"],
+      input[type="text"] {
+        width: 100%;
+        margin-top: 4px;
+        padding: 7px 9px;
+        border-radius: 8px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: rgba(0, 0, 0, 0.3);
+        color: #e8ecf7;
+        font-size: 12px;
+        font-family: inherit;
+      }
+      input:focus {
+        outline: none;
+        border-color: rgba(240, 179, 90, 0.6);
+      }
+      .token-row {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+      .token-row input {
+        min-width: 0;
+        flex: 1;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+      }
+      .toggle {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        margin-top: 10px;
+        text-transform: none;
+        letter-spacing: 0;
+        font-size: 11px;
+        color: #aeb9d6;
+        cursor: pointer;
+      }
+      .toggle input {
+        accent-color: #f0b35a;
+      }
+      button {
+        border: 0;
+        border-radius: 8px;
+        font-family: inherit;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        transition:
+          background 0.15s ease,
+          opacity 0.15s ease;
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .actions {
+        display: flex;
+        gap: 6px;
+        margin-top: 11px;
+      }
+      .actions button {
+        flex: 1;
+        padding: 8px;
+      }
+      .primary {
+        background: #f0b35a;
+        color: #0b0e19;
+      }
+      .primary:hover:not(:disabled) {
+        background: #f6c376;
+      }
+      .secondary {
+        background: rgba(255, 255, 255, 0.07);
+        color: #dbe3f5;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+      }
+      .secondary:hover:not(:disabled) {
+        background: rgba(255, 255, 255, 0.12);
+      }
+      .ghost {
+        padding: 7px 9px;
+        background: rgba(255, 255, 255, 0.06);
+        color: #cbd5e8;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+      }
+      .wide {
+        width: 100%;
+        margin-top: 9px;
+        padding: 8px;
+      }
+      .hint {
+        margin: 4px 0 0;
+        font-size: 10.5px;
+        line-height: 1.45;
+        color: #7d8bb3;
+      }
+      .last-status {
+        margin-top: 7px;
+        padding: 8px 9px;
+        border-radius: 9px;
+        font-size: 11px;
+        line-height: 1.45;
+      }
+      .last-status.empty {
+        border: 1px dashed rgba(255, 255, 255, 0.1);
+        color: #7d8bb3;
+      }
+      .last-status.ok {
+        background: rgba(52, 211, 153, 0.07);
+        border: 1px solid rgba(52, 211, 153, 0.22);
+      }
+      .last-status.error {
+        background: rgba(248, 113, 113, 0.07);
+        border: 1px solid rgba(248, 113, 113, 0.25);
+      }
+      .last-title {
+        margin: 0;
+        font-weight: 600;
+        color: #e8ecf7;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .last-message {
+        margin: 2px 0 0;
+        color: #aeb9d6;
+      }
+      .last-meta {
+        margin: 4px 0 0;
+        font-size: 9.5px;
+        color: #6f7da3;
+      }
+      .message {
+        margin-top: 10px;
+        min-height: 16px;
+        font-size: 11px;
+        line-height: 1.45;
+        color: #aeb9d6;
+      }
+      .message.ok {
+        color: #6ee7b7;
+      }
+      .message.warn {
+        color: #fcd34d;
+      }
+      .message.error {
+        color: #fca5a5;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="popup">
+      <header class="header">
+        <div class="brand">
+          <span class="logo" aria-hidden="true">◈</span>
+          <div>
+            <h1>Chatistory Bridge</h1>
+            <p class="subtitle">Local-only capture</p>
+          </div>
+        </div>
+        <span id="platform" class="badge unsupported">Checking…</span>
+      </header>
+
+      <p class="lede">
+        Captured chats are sent only to <code>127.0.0.1</code> and written to your local vault.
+      </p>
+
+      <section class="card">
+        <div class="conn-row">
+          <span id="connection-dot" class="dot idle" aria-hidden="true"></span>
+          <span id="connection-status">Not configured yet.</span>
+        </div>
+        <label for="port">Local port</label>
+        <input id="port" type="number" min="1024" max="65535" step="1" value="47821" />
+        <label for="token">Bearer token</label>
+        <div class="token-row">
+          <input
+            id="token"
+            type="password"
+            placeholder="Paste token from Chatistory"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button id="toggle-token" class="ghost" type="button">Show</button>
+        </div>
+        <label class="toggle">
+          <input id="enabled" type="checkbox" checked />
+          <span>Enable automatic capture</span>
+        </label>
+        <div class="actions">
+          <button id="save" class="primary" type="button">Save</button>
+          <button id="test" class="secondary" type="button">Test connection</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Capture current page</h2>
+        <p id="capture-hint" class="hint">Checking the active tab…</p>
+        <button id="capture" class="primary wide" type="button">Capture conversation</button>
+      </section>
+
+      <section class="card">
+        <h2>Last capture</h2>
+        <div id="last-capture" class="last-status empty">No captures yet.</div>
+      </section>
+
+      <div id="message" class="message" role="status" aria-live="polite"></div>
+    </main>
+    <script src="./popup.js"></script>
+  </body>
+</html>

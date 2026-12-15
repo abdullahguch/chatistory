@@ -1,0 +1,330 @@
+# Chatistory
+
+**Local-first, privacy-preserving archive for your AI conversations.**
+
+Chatistory captures conversations from **ChatGPT, Claude, Gemini, Grok, OpenCode and Claude Code**
+into a single portable SQLite vault on your machine — with branch-aware reading, full-text search,
+media preservation and zero cloud telemetry.
+
+- **100% local** — no cloud sync, no telemetry; listeners bind to `127.0.0.1` only.
+- **Tree-aware** — edits and regenerations stay as branches (DAG), never flattened.
+- **Portable** — one self-contained vault folder, with `.aivault` export and deterministic merge.
+- **Media-safe** — ephemeral provider URLs are downloaded immediately into the vault's `assets/`.
+
+---
+
+## Quick start
+
+**Prerequisites:** Node.js 20+, Rust stable (1.77.2+) with Cargo, and the
+[Tauri v2 platform dependencies](https://v2.tauri.app/start/prerequisites/) for your OS.
+
+```bash
+npm install
+npm run tauri:dev          # desktop app with Vite hot reload
+npm run tauri:build        # packaged desktop app for the current platform
+```
+
+Build and verify the browser extension:
+
+```bash
+npm run typecheck:extension
+npm run test:extension
+npm run build:extension    # outputs extension/dist
+```
+
+> `cargo test` and `tauri build` embed `dist/` at compile time. Run `npm run build` once before
+> your first Rust build.
+
+---
+
+## Feature overview
+
+| Area | What it does |
+| --- | --- |
+| **Reader UI** | Three-pane layout: sidebar, conversation list + FTS5 search, branch-aware conversation reader |
+| **Search** | SQLite FTS5 with `bm25` ranking, highlighted snippets, platform and conversation filters |
+| **Media** | Image lightbox, audio/video players, PDF preview, code/text preview; SHA-256 deduplicated assets |
+| **Vault** | Portable folder (`vault.db`, `vault.meta.json`, `assets/`), `.aivault` ZIP export & merge |
+| **Ingestion** | Loopback HTTP bridge, browser extension, native file watchers, bulk archive importers |
+| **Privacy** | Loopback-only server with bearer-token auth, constant-time comparison, no external sync |
+
+### Capture sources
+
+- **Browser extension** — ChatGPT, Claude, Gemini and Grok (network interception + DOM fallback).
+- **Native file watchers** — OpenCode and Claude Code sessions, updated live.
+- **Bulk importers** — ChatGPT, Claude and Gemini Takeout archives.
+
+---
+
+## Architecture
+
+```text
+/
+├── src/                      # React 19 + TypeScript + Vite + Tailwind CSS frontend
+│   ├── components/
+│   │   ├── layout/           # Sidebar, platform filters, vault tools
+│   │   ├── chat/             # Conversation list, reader, branch switcher, Markdown renderer
+│   │   ├── media/            # Image/audio/video/PDF/code previews
+│   │   └── vault/            # Vault panel, ingest bridge, local sources, archive export/merge
+│   ├── hooks/                # Vault state, asset blob loading
+│   ├── lib/                  # Tauri IPC wrappers and formatting helpers
+│   └── pages/                # Main vault page
+├── src-tauri/                # Tauri v2 Rust backend
+│   └── src/
+│       ├── vault/            # Vault lifecycle, `.aivault` archive export/merge
+│       ├── db/               # SQLite migrations, FTS5 search, reader queries
+│       ├── ingest/           # Canonical ingestion pipeline, validation, asset downloader
+│       ├── server/           # Loopback-only HTTP ingest bridge (axum)
+│       ├── watchers/         # Native file watchers (OpenCode, Claude Code)
+│       └── importers/        # Bulk archive importers (ChatGPT, Claude, Gemini Takeout)
+├── extension/                # Manifest V3 browser extension (TypeScript + esbuild)
+│   ├── src/
+│   │   ├── background.ts     # Service worker: validation, dedup, loopback forwarding, badge
+│   │   ├── content/          # MAIN-world network hooks, relays, per-platform adapters
+│   │   └── popup/            # Connection config, status, manual DOM capture
+│   ├── test/                 # Adapter normalization tests
+│   └── build.mjs             # Bundles into extension/dist
+├── packages/shared/          # Canonical ingest contract shared by Rust and TypeScript
+├── docs/                     # API, parser, local-source and extension documentation
+└── .github/workflows/        # Cross-platform release workflow
+```
+
+**Stack:** Tauri v2 (Rust) · React 19 · TypeScript · Vite · Tailwind CSS v4 · SQLite/FTS5
+(`rusqlite` bundled) · `axum` · `notify` · `esbuild`.
+
+---
+
+## Vault layout
+
+```text
+MyVault/
+├── vault.db
+├── vault.meta.json
+└── assets/
+    └── <platform>/<conversation-id>/<sha256>.<ext>
+```
+
+- `vault.db` — SQLite in WAL mode with UUIDv7 primary keys and FTS5 search tables.
+- `vault.meta.json` — vault identity, format/schema versions and timestamps.
+- `assets/` — content-addressed media; only vault-relative paths are accepted (absolute and `..`
+  paths fail validation).
+- `Vault::create` refuses to overwrite an existing vault or orphaned `vault.db`.
+- `Vault::validate` performs a non-destructive `PRAGMA quick_check`, version compatibility check
+  and asset-path portability audit. `Vault::open` applies pending migrations and repairs a missing
+  `assets/` directory.
+
+---
+
+## Core vault and ingestion pipeline
+
+- **Canonical schema** — migrations execute [`docs/schema.sql`](docs/schema.sql), embedded at
+  compile time, including the FTS5 virtual table and its four synchronization triggers.
+- **Shared contract** — payload types mirror
+  [`packages/shared/src/ingest-contract.ts`](packages/shared/src/ingest-contract.ts) in Rust `serde`
+  structs.
+- **Idempotent ingestion** — `process_payload()` upserts on `UNIQUE(platform, external_id)` and
+  `UNIQUE(conversation_id, external_message_id)`, resolves parents in two passes and preserves
+  branch structure via `parent_message_id`.
+- **Malformed entries are isolated** — one broken record never crashes the pipeline or affects
+  other conversations.
+- **FTS5** — safe query tokenization, `bm25` ranking, snippets and filters. Bundled SQLite is
+  compiled with `SQLITE_ENABLE_FTS5`; `PRAGMA recursive_triggers = ON` ensures conversation
+  deletes cascade into messages and remove the matching FTS rows.
+
+## Loopback bridge, assets and tray
+
+- **Loopback HTTP bridge** (`src-tauri/src/server/`) — `axum` server bound strictly to `127.0.0.1`
+  (default port `47821`). `ServerConfig::validate` refuses non-loopback addresses including
+  `0.0.0.0` and `::`.
+- **Bearer-token auth** — a 256-bit token from OS randomness is persisted with `0600` permissions
+  in the app config directory. Every `/v1/*` route requires `Authorization: Bearer <token>`;
+  comparison is constant-time. Preflight requests are answered without a token because browsers
+  never send `Authorization` on preflight.
+- **Endpoints**:
+  - `GET /v1/health` — bridge status plus vault counters.
+  - `POST /v1/ingest` — canonical conversation payload; ingests idempotently and persists inline,
+    downloaded or pre-uploaded assets.
+  - `POST /v1/ingest/asset` — raw media upload with SHA-256 deduplication.
+- **Asset pipeline** (`src-tauri/src/ingest/assets.rs`) — downloads ephemeral provider URLs
+  immediately, writes content-addressed files inside the vault, records vault-relative paths in
+  SQLite and deduplicates identical bytes per conversation.
+- **System tray** — closing the main window hides it so the ingest bridge keeps running;
+  left-click restores, right-click offers **Show** / **Quit**, and macOS dock reopen restores the
+  window.
+
+Full request/response reference: [`docs/ingest-api.md`](docs/ingest-api.md).
+
+## Local sources and bulk importers
+
+- **Native file watchers** (`src-tauri/src/watchers/`) — `notify`-based recursive watchers start
+  automatically when a vault opens and stop when it closes or the app exits. Events are debounced
+  per path and re-read the whole affected session so branching trees and tool parts stay
+  consistent. Malformed files are recorded in watcher status without stopping the watcher; missing
+  session directories are retried until they appear.
+  - **OpenCode** — reads `$OPENCODE_DATA_DIR` (or `~/Library/Application Support/opencode` on
+    macOS, `~/.local/share/opencode` elsewhere): `storage/session`, `storage/message` and
+    `storage/part` JSON files. Preserves reasoning as `thinking_markdown`, renders tool parts,
+    resolves `parentID` links and stores inline `data:` file parts immediately.
+  - **Claude Code** — tails `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR`) `**/*.jsonl` logs, maps
+    `uuid`/`parentUuid` branches, lifts `thinking` blocks into `thinking_markdown`, renders
+    `tool_use`/`tool_result` blocks, resolves `summary` titles and stores base64 images in the
+    vault.
+- **Bulk importers** (`src-tauri/src/importers/`) — every archive passes through the idempotent
+  `process_payload` pipeline and records a per-run `ImportReport` (conversation, message, asset and
+  skip counters plus a capped error list). Malformed entries are isolated.
+  - **ChatGPT** `conversations.json` — preserves the `mapping` DAG including regenerated sibling
+    answers, maps `image_asset_pointer`/`audio_asset_pointer` parts to asset references and
+    extracts `metadata.thoughts` into `thinking_markdown`.
+  - **Claude Web** `conversations.json` — maps `human`/`assistant` senders and `content[]` blocks
+    (`thinking`, `tool_use`, `tool_result`, `text`), and stores attachment `extracted_content`
+    inline or copies local archive files into the vault.
+  - **Gemini Takeout** `MyActivity.json` — groups entries by conversation ID from `titleUrl`,
+    strips the `Prompted ` prefix, converts HTML response bodies to Markdown and resolves locally
+    attached media files.
+- **Desktop UI** — the **Local sources** panel shows live watcher health/counters and imports an
+  archive from an absolute path with a full report.
+
+Details and environment overrides: [`docs/local-sources.md`](docs/local-sources.md). Platform
+payload references: [`docs/platform-parsers.md`](docs/platform-parsers.md).
+
+## Reader UI and portable archives
+
+- **Three-pane layout** — sidebar with vault counters, platform filters and vault tools; middle
+  pane with FTS5 search results and platform-filtered conversation list; right pane with the
+  conversation reader.
+- **Tree-aware reader** (`src/components/chat/ChatThread.tsx`) — reconstructs root-to-leaf paths
+  from `parent_message_id`, renders sibling branch switchers (*Branch 1 of N*), reasoning traces,
+  Markdown and copyable code blocks. Reader queries live in `src-tauri/src/db/reader.rs`
+  (`get_conversation` Tauri command returns messages + assets).
+- **Media viewers** (`src/components/media/MediaPreview.tsx`) — image lightbox, audio/video
+  players, PDF/document previews and code/text previews. Bytes are read through the path-validated
+  `read_asset` command (vault-relative `assets/**` only) and exposed as revocable object URLs.
+- **Search** — FTS5 search with highlighted snippets and optional `platform` / `conversation_id`
+  filters; clicking a hit opens the conversation and scrolls to the message.
+- **Portable `.aivault` archive** (`src-tauri/src/vault/archive.rs`) — standard ZIP containing
+  `manifest.json`, `vault.meta.json`, a checkpointed `vault.db` and `assets/**`.
+  - `export_aivault(destination)` writes atomically via temp file + rename and appends `.aivault`
+    when no extension is given.
+  - `merge_aivault(source)` accepts an `.aivault` ZIP or another vault folder, verifies integrity
+    and safe asset paths, matches conversations by `(platform, external_id)` and messages by
+    external ID, preserves parent links, remaps colliding internal UUIDs, and deduplicates assets
+    by `(conversation_id, sha256)` after SHA-256 verification. Re-merging the same archive is a
+    no-op apart from asset dedup counters.
+- **Vault tools** — the sidebar overlay exposes *Local sources*, *Export / merge archives* and
+  *Vault & ingest bridge*.
+
+## Browser extension bridge
+
+Source lives in [`extension/`](extension) and builds into `extension/dist`. Full install and capture
+details: [`docs/browser-extension.md`](docs/browser-extension.md).
+
+- **Manifest V3** — page-world hooks (`content/<platform>-main.js`, `world: "MAIN"`) wrap `fetch`
+  and `XMLHttpRequest` non-destructively at `document_start`; isolated relays
+  (`content/<platform>.js`) validate network responses, normalize them and forward canonical
+  ingestion payloads.
+- **Per-platform adapters** (`extension/src/content/adapters/`):
+  - **ChatGPT** — `/backend-api/conversation/<id>` mapping DAG, branches, image/audio asset
+    pointers and attachment metadata.
+  - **Claude** — `/api/organizations/.../chat_conversations/<id>` with `thinking` blocks,
+    `tool_use`/`tool_result` and attachments/extracted content.
+  - **Gemini** — `batchexecute` XSSI response decoding, `c_...`/`r_...` IDs, generated image URLs
+    and prompt extraction from `f.req`.
+  - **Grok** — full conversation JSON plus NDJSON/streaming chunks, response merging, generated
+    images, file attachments and synthesized request prompts.
+  - Every adapter also exposes a **DOM fallback** used by the popup's *Capture conversation*
+    button; malformed payloads are ignored and never crash the pipeline.
+- **Service worker** (`extension/src/background.ts`) — validates payloads, deduplicates repeat
+  captures for 5 minutes, POSTs only to `http://127.0.0.1:<port>/v1/ingest` with the configured
+  bearer token, flashes the action badge and stores the last capture result.
+- **Popup** — port (default `47821`), bearer token, automatic-capture toggle, *Test connection*
+  (`/v1/health`), *Capture conversation* and last capture status.
+
+**Load the unpacked extension:** open `chrome://extensions`, enable **Developer mode**, choose
+**Load unpacked** and select `extension/dist`. Paste the token from the **Vault & ingest bridge**
+panel, save, and press **Test connection**.
+
+---
+
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `npm run dev` | Vite dev server only |
+| `npm run build` | TypeScript check + production frontend build (`dist/`) |
+| `npm run tauri:dev` | Desktop app against the Vite dev server |
+| `npm run tauri:build` | Packaged desktop app for the current platform |
+| `npm run typecheck:extension` | Typecheck extension TypeScript |
+| `npm run test:extension` | Extension adapter tests (`node --test` + esbuild) |
+| `npm run build:extension` | Bundle extension into `extension/dist` |
+| `npm test` | Full Rust test suite + extension adapter tests |
+| `cargo fmt --manifest-path src-tauri/Cargo.toml --check` | Rust formatting check |
+| `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` | Rust lints |
+
+## Installers and releases
+
+`npm run tauri:build` produces native bundles for the current platform under
+`src-tauri/target/release/bundle/` (on macOS: `.dmg` / `.app`; on Windows: `.msi` / `.exe`; on
+Linux: `.deb` / `.AppImage`).
+
+Cross-platform installers are built by
+[`.github/workflows/release.yml`](.github/workflows/release.yml):
+
+- Pushing a version tag (for example `git tag v0.1.0 && git push origin v0.1.0`) or running the
+  workflow manually builds:
+  - **macOS** — universal `.dmg` (Apple Silicon + Intel) on `macos-latest`.
+  - **Linux** — `.deb` and `.AppImage` on `ubuntu-22.04`.
+  - **Windows** — `.msi` (WiX) and `.exe` (NSIS) on `windows-latest`.
+  - **Browser extension** — typechecked, tested and packaged as `chatistory-extension.zip`
+    (`extension/dist`).
+- Tag builds create a **draft GitHub Release** with all installers and the extension zip attached.
+  Manual runs upload the same files as workflow artifacts.
+- macOS builds are unsigned unless signing secrets are configured; add Apple/Windows code-signing
+  credentials to repository secrets before publishing to end users.
+
+---
+
+## Ingest bridge quick start
+
+```bash
+# The token is shown in the app's "Local ingest bridge" card (Vault & ingest bridge panel).
+export CHATISTORY_TOKEN="<64 hex characters>"
+
+curl http://127.0.0.1:47821/v1/health \
+  -H "Authorization: Bearer $CHATISTORY_TOKEN"
+
+curl -X POST http://127.0.0.1:47821/v1/ingest \
+  -H "Authorization: Bearer $CHATISTORY_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data @payload.json
+```
+
+The bridge stays up while the window is hidden in the tray. Quit from the tray menu to stop the
+listener. If the port is already occupied, the app records the bind error and shows it in the
+bridge card instead of crashing.
+
+---
+
+## Tests
+
+| Test suite | Coverage |
+| --- | --- |
+| `src-tauri/tests/schema_migration.rs` | Schema/FTS5 migration and foreign-key cascades |
+| `src-tauri/tests/fts_sync.rs` | FTS insert/update/delete/title synchronization and search |
+| `src-tauri/tests/ingest_pipeline.rs` | Idempotency, branching trees and forward parents |
+| `src-tauri/tests/vault_lifecycle.rs` | Vault creation, validation and portability guards |
+| `src-tauri/tests/ingest_server.rs` | Loopback HTTP auth, CORS preflight, no-vault handling, idempotent ingestion, inline assets, source-URL downloads and SHA-256 upload deduplication |
+| `src-tauri/tests/local_sources.rs` | OpenCode/Claude Code adapter fixtures, real `notify` watcher pickup, ChatGPT/Claude/Gemini importer tests and malformed-entry isolation |
+| `src-tauri/tests/reader_archive.rs` | Reader branching/assets queries, conversation-scoped search, `.aivault` export/merge, asset verification, raw-directory merge and idempotent re-merge |
+| `extension/test/adapters.test.mjs` | Network normalization fixtures for all four platform adapters and malformed-payload isolation |
+
+Test fixtures live under `src-tauri/tests/fixtures/` and `extension/test/`.
+
+---
+
+## Documentation
+
+- [`docs/ingest-api.md`](docs/ingest-api.md) — HTTP bridge endpoints and payload examples.
+- [`docs/platform-parsers.md`](docs/platform-parsers.md) — platform payload references.
+- [`docs/local-sources.md`](docs/local-sources.md) — watchers, importers and environment overrides.
+- [`docs/browser-extension.md`](docs/browser-extension.md) — extension build, install, capture layers and troubleshooting.
+- [`docs/schema.sql`](docs/schema.sql) — canonical SQLite schema.

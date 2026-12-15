@@ -1,0 +1,23 @@
+[
+  {
+    "header": "Gemini Apps",
+    "title": "Prompted Explain rust ownership",
+    "titleUrl": "https://gemini.google.com/app/c_abc123",
+    "time": "2024-05-01T10:00:00.000Z",
+    "subtitles": [{ "name": "Gemini Apps" }],
+    "description": "<p>Ownership ensures <strong>memory safety</strong> without a GC.</p><pre><code class=\"language-rust\">let x = 5;</code></pre>"
+  },
+  {
+    "header": "Gemini Apps",
+    "title": "Prompted Give me a diagram",
+    "titleUrl": "https://gemini.google.com/app/c_abc123?hl=en",
+    "time": "2024-05-01T10:01:00.000Z",
+    "attachments": [{ "filename": "diagram.png" }, { "filename": "missing.bin" }],
+    "description": "<p>See the attached diagram &amp; notes.</p>"
+  },
+  {
+    "header": "Search",
+    "title": "Unrelated search",
+    "time": "2024-05-01T09:00:00.000Z"
+  }
+]

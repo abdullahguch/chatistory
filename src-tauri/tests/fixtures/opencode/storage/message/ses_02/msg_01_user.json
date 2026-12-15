@@ -1,0 +1,15 @@
+{
+  "id": "msg2_01_user",
+  "sessionID": "ses_02",
+  "role": "user",
+  "time": { "created": 1700000201000 },
+  "parts": [
+    { "type": "text", "text": "Inspect this screenshot." },
+    {
+      "type": "file",
+      "mime": "image/png",
+      "filename": "shot.png",
+      "url": "data:image/png;base64,aGVsbG8gc2NyZWVuc2hvdA=="
+    }
+  ]
+}

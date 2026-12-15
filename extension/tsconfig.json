@@ -1,0 +1,9 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "types": ["chrome"],
+    "noEmit": true
+  },
+  "include": ["src"],
+  "exclude": ["dist", "test"]
+}

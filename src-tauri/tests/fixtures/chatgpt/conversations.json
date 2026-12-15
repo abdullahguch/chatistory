@@ -1,0 +1,76 @@
+[
+  {
+    "id": "conv-chatgpt-1",
+    "title": "ChatGPT export test",
+    "create_time": 1714564800.0,
+    "update_time": 1714564905.0,
+    "default_model_slug": "gpt-4o",
+    "mapping": {
+      "root": { "id": "root", "parent": null, "children": ["u1"], "message": null },
+      "u1": {
+        "id": "u1",
+        "parent": "root",
+        "children": ["a1", "a2"],
+        "message": {
+          "id": "m-u1",
+          "author": { "role": "user" },
+          "create_time": 1714564801.0,
+          "content": { "content_type": "text", "parts": ["Show me a picture of a cat."] },
+          "metadata": {}
+        }
+      },
+      "a1": {
+        "id": "a1",
+        "parent": "u1",
+        "children": ["u2"],
+        "message": {
+          "id": "m-a1",
+          "author": { "role": "assistant" },
+          "create_time": 1714564805.0,
+          "content": {
+            "content_type": "multimodal_text",
+            "parts": [
+              {
+                "content_type": "image_asset_pointer",
+                "asset_pointer": "file-service://file-abc123",
+                "size_bytes": 1234
+              },
+              "Here is a cat."
+            ]
+          },
+          "metadata": { "model_slug": "gpt-4o" }
+        }
+      },
+      "a2": {
+        "id": "a2",
+        "parent": "u1",
+        "children": [],
+        "message": {
+          "id": "m-a2",
+          "author": { "role": "assistant" },
+          "create_time": 1714564806.0,
+          "content": {
+            "content_type": "text",
+            "parts": ["```rust\nfn main() {}\n```"]
+          },
+          "metadata": {
+            "model_slug": "gpt-4o",
+            "thoughts": [{ "content": "The user wants a picture; offer code too." }]
+          }
+        }
+      },
+      "u2": {
+        "id": "u2",
+        "parent": "a1",
+        "children": [],
+        "message": {
+          "id": "m-u2",
+          "author": { "role": "user" },
+          "create_time": 1714564900.0,
+          "content": { "content_type": "text", "parts": ["Thanks!"] },
+          "metadata": {}
+        }
+      }
+    }
+  }
+]

@@ -1,0 +1,7 @@
+{
+  "id": "prt_02",
+  "messageID": "msg_02_assistant",
+  "sessionID": "ses_01",
+  "type": "text",
+  "text": "The session cookie was missing the `HttpOnly` flag."
+}

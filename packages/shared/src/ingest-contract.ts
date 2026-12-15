@@ -1,0 +1,64 @@
+export type Platform =
+  | 'chatgpt'
+  | 'claude'
+  | 'gemini'
+  | 'grok'
+  | 'opencode'
+  | 'claude_code'
+  | 'cursor'
+  | 'local_llm';
+
+export type SourceType =
+  | 'web_extension'
+  | 'desktop_watcher'
+  | 'bulk_import'
+  | 'local_api';
+
+export type MessageRole = 'system' | 'user' | 'assistant' | 'tool';
+
+export type AssetType =
+  | 'image'
+  | 'audio'
+  | 'video'
+  | 'document'
+  | 'code_artifact';
+
+export interface IngestAssetRef {
+  external_asset_id?: string;
+  asset_type: AssetType;
+  mime_type: string;
+  original_filename?: string;
+  /** Temporary/signed URL to download immediately on backend, or omitted if uploaded via /v1/ingest/asset */
+  source_url?: string;
+  /** Optional inline text content for code artifacts / canvas documents */
+  inline_text_content?: string;
+  /** Pre-computed SHA-256 if already uploaded via multipart endpoint */
+  sha256?: string;
+}
+
+export interface IngestMessage {
+  external_message_id: string;
+  /** Provider's native parent message ID for branching tree reconstruction */
+  external_parent_id?: string | null;
+  role: MessageRole;
+  content_markdown: string;
+  thinking_markdown?: string | null;
+  model_slug?: string | null;
+  created_at: number; // Unix epoch ms
+  assets?: IngestAssetRef[];
+  raw_payload_json?: string;
+}
+
+export interface IngestConversationPayload {
+  schema_version: 1;
+  platform: Platform;
+  source_type: SourceType;
+  external_id: string;
+  title: string;
+  model_slug?: string | null;
+  workspace_path?: string | null;
+  created_at: number; // Unix epoch ms
+  updated_at: number; // Unix epoch ms
+  metadata?: Record<string, unknown>;
+  messages: IngestMessage[];
+}

@@ -1,0 +1,6 @@
+{
+  "id": "msg_01_user",
+  "sessionID": "ses_01",
+  "role": "user",
+  "time": { "created": 1700000001000 }
+}

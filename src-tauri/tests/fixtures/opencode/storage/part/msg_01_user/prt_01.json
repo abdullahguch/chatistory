@@ -1,0 +1,7 @@
+{
+  "id": "prt_01",
+  "messageID": "msg_01_user",
+  "sessionID": "ses_01",
+  "type": "text",
+  "text": "The login button throws a 500 error."
+}

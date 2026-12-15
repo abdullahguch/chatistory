@@ -1,0 +1,57 @@
+[
+  {
+    "uuid": "claude-conv-1",
+    "name": "Claude export test",
+    "created_at": "2024-05-01T12:00:00.000Z",
+    "updated_at": "2024-05-01T12:05:00.000Z",
+    "chat_messages": [
+      {
+        "uuid": "c-u1",
+        "parent_message_uuid": null,
+        "sender": "human",
+        "text": "Summarize notes.md",
+        "created_at": "2024-05-01T12:00:00Z",
+        "content": [{ "type": "text", "text": "Summarize notes.md" }],
+        "attachments": [
+          {
+            "file_name": "notes.md",
+            "file_size": 42,
+            "file_type": "text/markdown",
+            "extracted_content": "# Notes\n- ship phase 3"
+          }
+        ]
+      },
+      {
+        "uuid": "c-a1",
+        "parent_message_uuid": "c-u1",
+        "sender": "assistant",
+        "text": "The notes say to ship phase 3.",
+        "created_at": "2024-05-01T12:00:30Z",
+        "content": [
+          { "type": "thinking", "thinking": "Read the notes first." },
+          { "type": "text", "text": "The notes say to ship phase 3." },
+          {
+            "type": "tool_use",
+            "id": "tu1",
+            "name": "read_file",
+            "input": { "path": "notes.md" }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "uuid": "claude-conv-no-title",
+    "name": "",
+    "created_at": "2024-05-02T08:00:00Z",
+    "updated_at": "2024-05-02T08:01:00Z",
+    "chat_messages": [
+      {
+        "uuid": "d-u1",
+        "sender": "human",
+        "text": "Hello from the second conversation",
+        "created_at": "2024-05-02T08:00:00Z"
+      }
+    ]
+  }
+]

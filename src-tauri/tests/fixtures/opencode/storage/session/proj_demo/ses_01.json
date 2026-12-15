@@ -1,0 +1,8 @@
+{
+  "id": "ses_01",
+  "projectID": "proj_demo",
+  "directory": "/Users/demo/app",
+  "title": "Fix the login bug",
+  "version": "0.4.0",
+  "time": { "created": 1700000000000, "updated": 1700000100000 }
+}

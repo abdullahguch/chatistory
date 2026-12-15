@@ -1,0 +1,128 @@
+import type { Platform } from "@chatistory/shared";
+
+export const DEFAULT_PORT = 47821;
+export const EXTENSION_VERSION = "0.1.0";
+
+export const SUPPORTED_PLATFORMS = ["chatgpt", "claude", "gemini", "grok"] as const;
+export type ExtensionPlatform = (typeof SUPPORTED_PLATFORMS)[number];
+
+export interface BridgeSettings {
+  port: number;
+  token: string;
+  enabled: boolean;
+}
+
+export interface IngestDetails {
+  conversationId?: string;
+  createdConversation?: boolean;
+  insertedMessages?: number;
+  updatedMessages?: number;
+  unchangedMessages?: number;
+  pendingAssets?: number;
+  unresolvedParents?: number;
+  assetsStored?: number;
+  assetsDeduplicated?: number;
+  assetsFailed?: number;
+  assetsErrors?: string[];
+}
+
+export interface IngestResult {
+  ok: boolean;
+  duplicate?: boolean;
+  status?: number;
+  error?: string;
+  details?: IngestDetails;
+  conversationTitle?: string;
+  platform?: string;
+  messages?: number;
+}
+
+export interface LastStatus {
+  at: number;
+  ok: boolean;
+  duplicate?: boolean;
+  platform?: string;
+  title?: string;
+  message: string;
+}
+
+export interface HealthResult {
+  ok: boolean;
+  status?: number;
+  error?: string;
+  vaultOpen?: boolean;
+  vaultId?: string | null;
+  conversations?: number;
+  messages?: number;
+  assets?: number;
+  version?: string;
+}
+
+export async function loadSettings(): Promise<BridgeSettings> {
+  const stored = await chrome.storage.local.get(["port", "token", "enabled"]);
+  const port =
+    typeof stored.port === "number" && Number.isInteger(stored.port)
+      ? stored.port
+      : DEFAULT_PORT;
+  const token = typeof stored.token === "string" ? stored.token : "";
+  const enabled = stored.enabled !== false;
+  return { port, token, enabled };
+}
+
+export async function saveSettings(settings: BridgeSettings): Promise<void> {
+  await chrome.storage.local.set({
+    port: settings.port,
+    token: settings.token,
+    enabled: settings.enabled,
+  });
+}
+
+export function platformFromUrl(rawUrl: string | undefined | null): ExtensionPlatform | null {
+  if (!rawUrl) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+  const host = parsed.hostname.toLowerCase();
+  if (host === "chatgpt.com" || host === "chat.openai.com") return "chatgpt";
+  if (host === "claude.ai") return "claude";
+  if (host === "gemini.google.com") return "gemini";
+  if (host === "grok.com" || host === "www.grok.com") return "grok";
+  if ((host === "x.com" || host === "twitter.com") && parsed.pathname.startsWith("/i/grok")) {
+    return "grok";
+  }
+  return null;
+}
+
+export function isSupportedPlatform(value: unknown): value is Platform {
+  return (
+    typeof value === "string" &&
+    (SUPPORTED_PLATFORMS as readonly string[]).includes(value)
+  );
+}
+
+export function platformDisplayName(platform: string | null | undefined): string {
+  switch (platform) {
+    case "chatgpt":
+      return "ChatGPT";
+    case "claude":
+      return "Claude";
+    case "gemini":
+      return "Gemini";
+    case "grok":
+      return "Grok";
+    case "opencode":
+      return "OpenCode";
+    case "claude_code":
+      return "Claude Code";
+    case "cursor":
+      return "Cursor";
+    case "local_llm":
+      return "Local LLM";
+    default:
+      return platform ? platform : "Unknown";
+  }
+}

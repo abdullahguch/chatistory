@@ -1,0 +1,10 @@
+{
+  "id": "msg2_02_assistant",
+  "sessionID": "ses_02",
+  "role": "assistant",
+  "parentID": "msg2_01_user",
+  "time": { "created": 1700000202000 },
+  "parts": [
+    { "type": "text", "text": "It is a tiny screenshot." }
+  ]
+}

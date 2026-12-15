@@ -1,0 +1,137 @@
+# Browser Extension Bridge
+
+The Chatistory browser extension captures ChatGPT, Claude, Gemini and Grok
+conversations and writes them to the local vault through the loopback-only
+ingest bridge. It never contacts any server other than `127.0.0.1`.
+
+## Build and load
+
+```bash
+npm install
+npm run typecheck:extension
+npm run test:extension
+npm run build:extension     # outputs extension/dist
+```
+
+Load the built extension as an unpacked extension:
+
+1. Open `chrome://extensions` (or `brave://extensions` / `edge://extensions`).
+2. Enable **Developer mode**.
+3. Choose **Load unpacked** and select `extension/dist`.
+   - The source manifest lives at `extension/manifest.json`; the build copies it
+     into `extension/dist` with bundle-relative script paths.
+
+After changing sources, rebuild and press **Reload** on the extension card,
+then reload any open AI conversation tab so the content scripts re-inject.
+
+## Configure
+
+1. Start the Chatistory desktop app, open or create a vault, and expand the
+   **Vault & bridge** panel in the sidebar.
+2. Copy the generated 64-character bearer token.
+3. Open the Chatistory extension popup, paste the token, keep the port at
+   `47821` unless the bridge shows a different loopback port, enable automatic
+   capture, and press **Save**.
+4. Press **Test connection**. A reachable bridge with an open vault reports the
+   conversation/message counters.
+5. Use **Capture conversation** to force a DOM capture of the currently visible
+   conversation (works even when network interception misses a response).
+
+If a port is already occupied, the desktop app shows the bind error in the
+bridge panel; set the popup's port to the bridge's actual listening port.
+
+## Capture layers
+
+### 1. Page-world network hook (`content/<platform>-main.js`)
+
+Runs at `document_start` in the page's `MAIN` world and wraps `fetch` and
+`XMLHttpRequest` non-destructively. For URLs matching the platform's API
+patterns it clones the response (and keeps the request body for streaming
+prompts) and posts it to the isolated world via `window.postMessage`. The page's
+own response stream is never consumed or altered.
+
+### 2. Isolated relay and adapter (`content/<platform>.js`)
+
+Runs in the extension's isolated world, validates message origin/shape, asks the
+platform adapter to match and normalize the response into canonical
+`IngestConversationPayload` objects, and forwards them to the service worker.
+
+Adapters live in `extension/src/content/adapters/`:
+
+| Platform | Network sources | Normalization highlights |
+| --- | --- | --- |
+| ChatGPT | `GET /backend-api/conversation/<id>` | `mapping` DAG → native parent IDs, sibling regeneration branches, image/audio asset pointers, attachment metadata |
+| Claude | `GET /api/organizations/.../chat_conversations/<id>` | `chat_messages[]`, `thinking` → `thinking_markdown`, `tool_use`/`tool_result` blocks, attachments with extracted text |
+| Gemini | `POST .../batchexecute`, `BardChatUi/data` | XSSI/`wrb.fr` decoding, `c_...`/`r_...` IDs, generated image URLs, prompt extraction from `f.req` |
+| Grok | `/rest/app-chat/conversations/**`, `add_response` | Full conversation trees and NDJSON streaming chunks, response ID merging, generated images, file attachments, prompt synthesis from request body |
+
+Malformed entries are skipped per payload; one bad record or a provider format
+change never crashes the page or ingestion pipeline.
+
+### 3. DOM fallback
+
+Each adapter also implements `captureFromDom(document, location)` using the
+platform's visible message structure (role attributes, message selectors,
+`user-query`/`model-response` custom elements, etc.). It builds a linear branch
+of messages with deterministic IDs and forwards it through the same path. DOM
+capture timestamps use `<time datetime>` values when present and otherwise the
+capture time.
+
+### 4. Service worker (`background.js`)
+
+- Validates the canonical payload shape (`schema_version = 1`, supported
+  platform, non-empty message list).
+- Deduplicates repeat captures by `(platform, external_id)` plus a fingerprint
+  of ids/content for 5 minutes (stored in `chrome.storage.local`).
+- POSTs to `http://127.0.0.1:<port>/v1/ingest` with `Authorization: Bearer
+  <token>` and reports detailed results back to the relay/popup.
+- Flashes the action badge (`✓` success, `=` duplicate, `!` failure) and stores
+  the last capture status for the popup.
+- `chatistory:health` proxies `GET /v1/health` for the popup's **Test connection**
+  button.
+
+## Popup
+
+- Detects the active tab platform (ChatGPT, Claude, Gemini, Grok; supports
+  `grok.com` and `x.com/i/grok`).
+- Configures port (default `47821`), bearer token, and automatic-capture toggle.
+- **Test connection** proves the loopback bridge and token work and reports
+  whether a vault is open.
+- **Capture conversation** asks the active tab's content script to run the DOM
+  fallback.
+- **Last capture** shows the most recent result and survives popup close.
+
+## Assets
+
+Provider media URLs are ephemeral. The extension emits canonical
+`IngestAssetRef` entries (`source_url`, `external_asset_id`, `inline_text_content`);
+the desktop backend downloads signed URLs or stores inline content immediately
+into the vault's `assets/` directory and deduplicates by SHA-256. Provider
+`file-service://` pointers without downloadable bytes are still recorded as
+asset references so the vault keeps the association.
+
+## Privacy
+
+- `host_permissions` is limited to `http://127.0.0.1/*`; no remote origin is
+  requested.
+- Content scripts only run on the four supported AI platforms listed in
+  `manifest.json`.
+- Captured payloads and the bearer token stay in `chrome.storage.local` on the
+  local browser profile; payloads are sent only to the loopback ingest bridge.
+- Nothing is uploaded to any cloud service or telemetry endpoint.
+
+## Troubleshooting
+
+- **"Could not reach the page script"** — reload the conversation tab after
+  installing/reloading the unpacked extension. Chrome does not inject content
+  scripts into already-open tabs.
+- **`HTTP 401`** — the bearer token in the popup does not match the token in
+  Chatistory's bridge panel.
+- **"no vault is open"** — open or create a vault in the desktop app; the
+  bridge keeps running even when the window is hidden in the tray.
+- **Network capture missing** — use **Capture conversation** for DOM capture,
+  and check that the page finished loading the conversation. Streaming
+  responses are processed once completed.
+- **Typecheck/build** — run `npm run typecheck:extension` and
+  `npm run build:extension`; `npm run test:extension` exercises adapter
+  fixtures with `node --test` and esbuild.

@@ -1,0 +1,12 @@
+{
+  "id": "prt_03",
+  "messageID": "msg_02_assistant",
+  "sessionID": "ses_01",
+  "type": "tool",
+  "tool": "bash",
+  "state": {
+    "status": "completed",
+    "input": { "command": "cargo test" },
+    "output": "4 passed; 0 failed"
+  }
+}
