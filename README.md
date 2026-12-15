@@ -23,6 +23,7 @@
 
 <p align="center">
   Chatistory captures conversations from <strong>ChatGPT, Claude, Gemini, Grok, DeepSeek,
+  Mistral Le Chat, Qwen, Kimi, Z.ai, Poe, Meta AI,
   OpenCode, Claude Code, Codex CLI, Continue.dev, Cline/Roo Code/Kilo Code, Aider, LM Studio,
   Jan, Open WebUI, AnythingLLM and Cherry Studio</strong> — plus any generic Markdown/JSON
   transcript — into a single portable SQLite vault on your machine, with branch-aware reading,
@@ -73,7 +74,8 @@ npm run build:extension    # outputs extension/dist
 
 ### Capture sources
 
-- **Browser extension** — ChatGPT, Claude, Gemini, Grok and DeepSeek (network interception + DOM fallback).
+- **Browser extension** — ChatGPT, Claude, Gemini, Grok, DeepSeek, Mistral Le Chat, Qwen, Kimi,
+  Z.ai, Poe and Meta AI (network interception + DOM fallback).
 - **Native file watchers** — OpenCode, Claude Code, Codex CLI, Continue.dev, Cline/Roo/Kilo
   tasks, LM Studio chats, Jan threads, Open WebUI and AnythingLLM databases, updated live.
 - **Bulk importers** — ChatGPT, Claude, Gemini Takeout, Aider, Continue.dev, Cline/Roo/Kilo,
@@ -304,6 +306,18 @@ details: [`docs/browser-extension.md`](docs/browser-extension.md).
   - **DeepSeek** — `history_messages` responses: `REQUEST`/`RESPONSE` fragments, `THINK`
     reasoning, `SEARCH` result links, `FILE` attachments and native `parent_id` branch links;
     DOM fallback pairs each `.ds-markdown` answer with its prompt.
+  - **Mistral Le Chat** — `/api/conversations/<id>` with `versions[]` regenerations kept as
+    sibling branches under one parent, selected-version detection and model metadata.
+  - **Qwen** — `/api/v2/chats/<id>` id→message map with native `parentId`, `content_list`
+    image generation assets and SSE `/chat/completions` deltas for new chats.
+  - **Kimi** — `ListMessages` newest-first reversal, `blocks[].text.content` Markdown, tool
+    blocks, `create_time` timestamps and model inference from `kimiPlus` / `SCENARIO_*`.
+  - **Z.ai (GLM)** — `chats/<id>` tree history plus `chat/completions` SSE deltas and
+    `reasoning_content` thinking traces.
+  - **Poe** — GraphQL Relay connections (`messagesConnection` / `chatOfMessage`), microsecond
+    `creationTime`, `human` vs bot authors and `chat_break` filtering.
+  - **Meta AI** — `conversation.messages.edges` with `UserMessage`/`AssistantMessage`
+    renderers, `branchPath` ordering and `sendMessageStream` `composed_text` accumulation.
   - Every adapter also exposes a **DOM fallback** used by the popup's *Capture conversation*
     button; malformed payloads are ignored and never crash the pipeline.
 - **Service worker** (`extension/src/background.ts`) — validates payloads, deduplicates repeat
@@ -413,7 +427,7 @@ bridge card instead of crashing.
 | `src-tauri/tests/ingest_server.rs` | Loopback HTTP auth, CORS preflight, no-vault handling, idempotent ingestion, inline assets, source-URL downloads and SHA-256 upload deduplication |
 | `src-tauri/tests/local_sources.rs` | OpenCode/Claude Code/Codex/Continue/VS Code agent adapters, real multi-root `notify` watcher pickup, LM Studio/Jan/Open WebUI/AnythingLLM/Cherry Studio imports, ChatGPT/Claude/Gemini/Aider/Continue/generic importer tests and malformed-entry isolation |
 | `src-tauri/tests/reader_archive.rs` | Reader branching/assets queries, conversation-scoped search, `.aivault` export/merge, asset verification, raw-directory merge and idempotent re-merge |
-| `extension/test/adapters.test.mjs` | Network normalization fixtures for all five platform adapters and malformed-payload isolation |
+| `extension/test/adapters.test.mjs` | Network normalization fixtures for all eleven web platform adapters, streaming merges, host mapping and malformed-payload isolation |
 
 Test fixtures live under `src-tauri/tests/fixtures/` and `extension/test/`.
 

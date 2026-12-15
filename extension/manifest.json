@@ -69,6 +69,72 @@
       "matches": ["https://chat.deepseek.com/*"],
       "js": ["content/deepseek.js"],
       "run_at": "document_start"
+    },
+    {
+      "matches": ["https://chat.mistral.ai/*"],
+      "js": ["content/mistral-main.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://chat.mistral.ai/*"],
+      "js": ["content/mistral.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://chat.qwen.ai/*", "https://chat.qwenlm.ai/*"],
+      "js": ["content/qwen-main.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://chat.qwen.ai/*", "https://chat.qwenlm.ai/*"],
+      "js": ["content/qwen.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://kimi.com/*", "https://www.kimi.com/*", "https://kimi.moonshot.cn/*"],
+      "js": ["content/kimi-main.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://kimi.com/*", "https://www.kimi.com/*", "https://kimi.moonshot.cn/*"],
+      "js": ["content/kimi.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://chat.z.ai/*", "https://chat.zhipuai.cn/*"],
+      "js": ["content/zai-main.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://chat.z.ai/*", "https://chat.zhipuai.cn/*"],
+      "js": ["content/zai.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://poe.com/*", "https://www.poe.com/*"],
+      "js": ["content/poe-main.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://poe.com/*", "https://www.poe.com/*"],
+      "js": ["content/poe.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://meta.ai/*", "https://www.meta.ai/*"],
+      "js": ["content/meta_ai-main.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://meta.ai/*", "https://www.meta.ai/*"],
+      "js": ["content/meta_ai.js"],
+      "run_at": "document_start"
     }
   ]
 }

@@ -6,7 +6,19 @@ import { fileURLToPath } from "node:url";
 const root = path.dirname(fileURLToPath(import.meta.url));
 const src = path.join(root, "src");
 const outdir = path.join(root, "dist");
-const platforms = ["chatgpt", "claude", "gemini", "grok", "deepseek"];
+const platforms = [
+  "chatgpt",
+  "claude",
+  "gemini",
+  "grok",
+  "deepseek",
+  "mistral",
+  "qwen",
+  "kimi",
+  "zai",
+  "poe",
+  "meta_ai",
+];
 const watch = process.argv.includes("--watch");
 
 const shared = {

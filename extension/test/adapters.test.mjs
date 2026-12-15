@@ -571,6 +571,480 @@ test("gemini returns nothing for malformed batchexecute bodies", () => {
   );
 });
 
+test("mistral keeps regenerated versions as sibling branches", () => {
+  const raw = {
+    id: "conv-m",
+    title: "Le Chat test",
+    model: "mistral-large-latest",
+    createdAt: "2026-01-01T10:00:00.000Z",
+    messages: [
+      { id: "m1", role: "user", content: "Explain embeddings" },
+      {
+        id: "m2",
+        role: "assistant",
+        versions: [
+          { id: "v1", content: "First draft" },
+          { id: "v2", content: "Better answer", model: "mistral-large-latest" },
+        ],
+      },
+    ],
+  };
+
+  const url = new URL("https://chat.mistral.ai/api/conversations/conv-m");
+  assert.equal(adapters.mistralAdapter.matchesNetwork(url, "GET"), true);
+  assert.equal(adapters.mistralAdapter.matchesNetwork(url, "POST"), false);
+
+  const payloads = adapters.mistralAdapter.parseNetwork(
+    url,
+    JSON.stringify(raw),
+    "application/json",
+  );
+  assert.equal(payloads.length, 1);
+  const payload = payloads[0];
+  assert.equal(payload.platform, "mistral");
+  assert.equal(payload.external_id, "conv-m");
+  assert.equal(payload.title, "Le Chat test");
+  assert.equal(payload.model_slug, "mistral-large-latest");
+  assert.equal(payload.created_at, 1767261600000);
+  assert.equal(payload.messages.length, 3);
+
+  const answer = payload.messages.find((message) => message.external_message_id === "v1");
+  const regenerate = payload.messages.find((message) => message.external_message_id === "v2");
+  assert.equal(answer.external_parent_id, "m1");
+  assert.equal(regenerate.external_parent_id, "m1");
+  assert.equal(regenerate.content_markdown, "Better answer");
+  assert.equal(regenerate.model_slug, "mistral-large-latest");
+});
+
+test("mistral rejects malformed bodies", () => {
+  const url = new URL("https://chat.mistral.ai/api/conversations/conv-m");
+  assert.deepEqual(adapters.mistralAdapter.parseNetwork(url, "nope", "application/json"), []);
+  assert.deepEqual(
+    adapters.mistralAdapter.parseNetwork(url, JSON.stringify({ messages: [] }), "application/json"),
+    [],
+  );
+});
+
+test("qwen normalizes the id→message map with parents and generated images", () => {
+  const raw = {
+    success: true,
+    data: {
+      chat: {
+        id: "qwen-1",
+        title: "Qwen test",
+        history: {
+          messages: {
+            q1: {
+              id: "q1",
+              parentId: null,
+              role: "user",
+              content: "Draw a cat",
+              timestamp: 1767225600,
+              content_list: [
+                { phase: "image_gen", content: "https://cdn.qwen.ai/cat.png" },
+              ],
+            },
+            q2: {
+              id: "q2",
+              parentId: "q1",
+              role: "assistant",
+              content: "Here is a cat",
+              timestamp: 1767225601,
+            },
+            q3: {
+              id: "q3",
+              parentId: "q1",
+              role: "assistant",
+              content: "Regenerated cat",
+              timestamp: 1767225602,
+            },
+          },
+        },
+      },
+    },
+  };
+
+  const url = new URL("https://chat.qwen.ai/api/v2/chats/qwen-1");
+  assert.equal(adapters.qwenAdapter.matchesNetwork(url, "GET"), true);
+  assert.equal(adapters.qwenAdapter.matchesNetwork(url, "DELETE"), false);
+
+  const payloads = adapters.qwenAdapter.parseNetwork(
+    url,
+    JSON.stringify(raw),
+    "application/json",
+  );
+  assert.equal(payloads.length, 1);
+  const payload = payloads[0];
+  assert.equal(payload.platform, "qwen");
+  assert.equal(payload.external_id, "qwen-1");
+  assert.equal(payload.title, "Qwen test");
+  assert.equal(payload.messages.length, 3);
+
+  const request = payload.messages.find((message) => message.external_message_id === "q1");
+  const retry = payload.messages.find((message) => message.external_message_id === "q3");
+  assert.equal(request.role, "user");
+  assert.equal(request.external_parent_id, null);
+  assert.equal(request.created_at, 1767225600000);
+  assert.equal(request.assets.length, 1);
+  assert.equal(request.assets[0].asset_type, "image");
+  assert.equal(retry.external_parent_id, "q1");
+});
+
+test("qwen turns streaming completions into a prompt/answer pair", () => {
+  const body = [
+    'data: {"choices":[{"delta":{"content":"Hello"}}]}',
+    'data: {"choices":[{"delta":{"content":" from Qwen"}}]}',
+    "data: [DONE]",
+  ].join("\n");
+  const url = new URL("https://chat.qwen.ai/api/v2/chat/completions?chat_id=qwen-live");
+  const requestBody = JSON.stringify({
+    chat_id: "qwen-live",
+    model: "qwen3-max",
+    messages: [{ role: "user", content: "Say hello" }],
+  });
+
+  assert.equal(adapters.qwenAdapter.matchesNetwork(url, "POST"), true);
+  const payloads = adapters.qwenAdapter.parseNetwork(
+    url,
+    body,
+    "text/event-stream",
+    requestBody,
+  );
+  assert.equal(payloads.length, 1);
+  const payload = payloads[0];
+  assert.equal(payload.external_id, "qwen-live");
+  assert.equal(payload.model_slug, "qwen3-max");
+  assert.equal(payload.messages.length, 2);
+
+  const [user, assistant] = payload.messages;
+  assert.equal(user.role, "user");
+  assert.equal(user.content_markdown, "Say hello");
+  assert.equal(assistant.role, "assistant");
+  assert.equal(assistant.content_markdown, "Hello from Qwen");
+  assert.equal(assistant.external_parent_id, user.external_message_id);
+});
+
+test("kimi reverses newest-first ListMessages into chronological order", () => {
+  const raw = {
+    messages: [
+      {
+        id: "k3",
+        role: "assistant",
+        create_time: 1767225603,
+        blocks: [{ type: "TEXT", text: { content: "Second answer" } }],
+      },
+      {
+        id: "k2",
+        role: "user",
+        create_time: 1767225602,
+        blocks: [{ type: "TEXT", text: { content: "Second question" } }],
+      },
+      {
+        id: "k1",
+        role: "assistant",
+        create_time: 1767225601,
+        scenario: "SCENARIO_K2D5",
+        blocks: [{ type: "TEXT", text: { content: "First answer" } }],
+      },
+      {
+        id: "k0",
+        role: "user",
+        create_time: 1767225600,
+        blocks: [{ type: "TEXT", text: { content: "First question" } }],
+      },
+    ],
+  };
+
+  const url = new URL(
+    "https://kimi.com/apiv2/kimi.gateway.chat.v1.ChatService/ListMessages",
+  );
+  assert.equal(adapters.kimiAdapter.matchesNetwork(url, "POST"), true);
+  assert.equal(adapters.kimiAdapter.matchesNetwork(url, "GET"), false);
+
+  const payloads = adapters.kimiAdapter.parseNetwork(
+    url,
+    JSON.stringify(raw),
+    "application/json",
+    JSON.stringify({ chat_id: "kimi-chat" }),
+  );
+  assert.equal(payloads.length, 1);
+  const payload = payloads[0];
+  assert.equal(payload.platform, "kimi");
+  assert.equal(payload.external_id, "kimi-chat");
+  assert.equal(payload.messages.length, 4);
+  assert.deepEqual(
+    payload.messages.map((message) => message.external_message_id),
+    ["k0", "k1", "k2", "k3"],
+  );
+  assert.deepEqual(
+    payload.messages.map((message) => message.role),
+    ["user", "assistant", "user", "assistant"],
+  );
+  assert.equal(payload.messages[1].external_parent_id, "k0");
+  assert.equal(payload.messages[1].content_markdown, "First answer");
+  assert.equal(payload.messages[1].created_at, 1767225601000);
+  assert.equal(payload.model_slug, "k2d5");
+});
+
+test("kimi returns nothing for metadata-only or malformed replies", () => {
+  const url = new URL(
+    "https://kimi.com/apiv2/kimi.gateway.chat.v1.ChatService/GetChat",
+  );
+  assert.deepEqual(
+    adapters.kimiAdapter.parseNetwork(
+      url,
+      JSON.stringify({ chat: { id: "kimi-chat", title: "Empty" } }),
+      "application/json",
+      JSON.stringify({ chat_id: "kimi-chat" }),
+    ),
+    [],
+  );
+  assert.deepEqual(adapters.kimiAdapter.parseNetwork(url, "}{", "application/json"), []);
+});
+
+test("z.ai normalizes GLM chat history and streaming completions", () => {
+  const history = {
+    data: {
+      chat: {
+        id: "z1",
+        title: "GLM test",
+        messages: [
+          { id: "z-m1", role: "user", content: "Hi GLM" },
+          { id: "z-m2", parentId: "z-m1", role: "assistant", content: "Hello from GLM" },
+        ],
+      },
+    },
+  };
+
+  const historyUrl = new URL("https://chat.z.ai/api/v1/chats/z1");
+  assert.equal(adapters.zaiAdapter.matchesNetwork(historyUrl, "GET"), true);
+  const payloads = adapters.zaiAdapter.parseNetwork(
+    historyUrl,
+    JSON.stringify(history),
+    "application/json",
+  );
+  assert.equal(payloads.length, 1);
+  assert.equal(payloads[0].platform, "zai");
+  assert.equal(payloads[0].external_id, "z1");
+  assert.equal(payloads[0].messages.length, 2);
+  assert.equal(payloads[0].messages[1].external_parent_id, "z-m1");
+
+  const body = [
+    'data: {"data":{"delta":{"content":"GLM "}}}',
+    'data: {"data":{"delta":{"content":"answer"}}}',
+  ].join("\n");
+  const streamUrl = new URL("https://chat.z.ai/api/v1/chat/completions");
+  assert.equal(adapters.zaiAdapter.matchesNetwork(streamUrl, "POST"), true);
+  const streamed = adapters.zaiAdapter.parseNetwork(
+    streamUrl,
+    body,
+    "text/event-stream",
+    JSON.stringify({
+      chat_id: "z-live",
+      model: "glm-4.6",
+      messages: [{ role: "user", content: "Hello" }],
+    }),
+  );
+  assert.equal(streamed.length, 1);
+  assert.equal(streamed[0].external_id, "z-live");
+  assert.equal(streamed[0].model_slug, "glm-4.6");
+  assert.equal(streamed[0].messages[1].content_markdown, "GLM answer");
+});
+
+test("poe normalizes GraphQL message connections and skips chat breaks", () => {
+  const raw = {
+    data: {
+      chatOfBot: {
+        chatId: "poe-1",
+        title: "Poe test",
+        defaultBotObject: { displayName: "GPT-5" },
+        messagesConnection: {
+          edges: [
+            {
+              cursor: "c1",
+              node: {
+                messageId: 1001,
+                author: "human",
+                text: "Hello Poe",
+                creationTime: 1767225600000000,
+              },
+            },
+            {
+              cursor: "c2",
+              node: {
+                messageId: 1002,
+                author: "GPT-5",
+                text: "Hello human",
+                creationTime: 1767225601000000,
+              },
+            },
+            {
+              cursor: "c3",
+              node: { messageId: 1003, author: "chat_break", text: "" },
+            },
+          ],
+        },
+      },
+    },
+  };
+
+  const url = new URL("https://poe.com/api/gql_POST");
+  assert.equal(adapters.poeAdapter.matchesNetwork(url, "POST"), true);
+  assert.equal(adapters.poeAdapter.matchesNetwork(url, "GET"), false);
+
+  const payloads = adapters.poeAdapter.parseNetwork(
+    url,
+    JSON.stringify(raw),
+    "application/json",
+  );
+  assert.equal(payloads.length, 1);
+  const payload = payloads[0];
+  assert.equal(payload.platform, "poe");
+  assert.equal(payload.external_id, "poe-1");
+  assert.equal(payload.title, "Poe test");
+  assert.equal(payload.model_slug, "GPT-5");
+  assert.equal(payload.messages.length, 2);
+
+  const [human, bot] = payload.messages;
+  assert.equal(human.role, "user");
+  assert.equal(human.external_message_id, "1001");
+  assert.equal(human.created_at, 1767225600000);
+  assert.equal(bot.role, "assistant");
+  assert.equal(bot.external_parent_id, "1001");
+  assert.equal(bot.content_markdown, "Hello human");
+});
+
+test("poe ignores unrelated GraphQL queries without throwing", () => {
+  const url = new URL("https://poe.com/api/gql_POST");
+  assert.deepEqual(adapters.poeAdapter.parseNetwork(url, "not json", "application/json"), []);
+  assert.deepEqual(
+    adapters.poeAdapter.parseNetwork(
+      url,
+      JSON.stringify({ data: { viewer: { id: 1 } } }),
+      "application/json",
+    ),
+    [],
+  );
+});
+
+test("meta ai normalizes persisted conversation edges", () => {
+  const raw = {
+    data: {
+      conversation: {
+        id: "meta-conv",
+        displayTitle: "Meta test",
+        createdAt: "2026-01-01T10:00:00.000Z",
+        messages: {
+          edges: [
+            {
+              node: {
+                __typename: "UserMessage",
+                messageId: "u1",
+                userContent: "Hi Meta",
+                createdAt: 1767261600000,
+                branchPath: "0",
+              },
+            },
+            {
+              node: {
+                __typename: "AssistantMessage",
+                messageId: "a1",
+                contentRenderer: { message: { content: "Hello from Meta" } },
+                createdAt: 1767261601000,
+                branchPath: "1",
+              },
+            },
+          ],
+        },
+      },
+    },
+  };
+
+  const url = new URL("https://meta.ai/api/graphql");
+  assert.equal(adapters.metaAiAdapter.matchesNetwork(url, "POST"), true);
+  assert.equal(adapters.metaAiAdapter.matchesNetwork(url, "GET"), false);
+
+  const payloads = adapters.metaAiAdapter.parseNetwork(
+    url,
+    JSON.stringify(raw),
+    "application/json",
+  );
+  assert.equal(payloads.length, 1);
+  const payload = payloads[0];
+  assert.equal(payload.platform, "meta_ai");
+  assert.equal(payload.external_id, "meta-conv");
+  assert.equal(payload.title, "Meta test");
+  assert.equal(payload.created_at, 1767261600000);
+  assert.equal(payload.messages.length, 2);
+  assert.equal(payload.messages[0].role, "user");
+  assert.equal(payload.messages[0].content_markdown, "Hi Meta");
+  assert.equal(payload.messages[1].external_parent_id, "u1");
+  assert.equal(payload.messages[1].content_markdown, "Hello from Meta");
+});
+
+test("meta ai merges sendMessageStream envelopes into one answer", () => {
+  const body = [
+    'data: {"data":{"node":{"user_message":{"id":"meta-conv_1","content":"Draw a cat"}}}}',
+    'data: {"data":{"node":{"bot_response_message":{"id":"meta-conv_2_0","composed_text":{"content":["A "]}}}}}',
+    'data: {"data":{"node":{"bot_response_message":{"id":"meta-conv_2_0","composed_text":{"content":["A cat"]},"streaming_state":"OVERALL_DONE"}}}}',
+  ].join("\n");
+
+  const url = new URL("https://meta.ai/api/graphql");
+  const payloads = adapters.metaAiAdapter.parseNetwork(
+    url,
+    body,
+    "text/event-stream",
+    JSON.stringify({
+      doc_id: "abc",
+      variables: { conversationId: "meta-conv" },
+    }),
+  );
+  assert.equal(payloads.length, 1);
+  const payload = payloads[0];
+  assert.equal(payload.external_id, "meta-conv");
+  assert.equal(payload.messages.length, 2);
+  assert.equal(payload.messages[0].content_markdown, "Draw a cat");
+  assert.equal(payload.messages[1].content_markdown, "A cat");
+  assert.equal(
+    payload.messages[1].external_parent_id,
+    payload.messages[0].external_message_id,
+  );
+});
+
+test("meta ai rejects malformed payloads", () => {
+  const url = new URL("https://meta.ai/api/graphql");
+  assert.deepEqual(adapters.metaAiAdapter.parseNetwork(url, "garbage", "application/json"), []);
+  assert.deepEqual(
+    adapters.metaAiAdapter.parseNetwork(
+      url,
+      JSON.stringify({ data: { conversation: { id: "x", messages: { edges: [] } } } }),
+      "application/json",
+    ),
+    [],
+  );
+});
+
+test("platformFromUrl maps every supported web host", () => {
+  assert.equal(adapters.platformFromUrl("https://chat.mistral.ai/chat/1"), "mistral");
+  assert.equal(adapters.platformFromUrl("https://chat.qwen.ai/c/1"), "qwen");
+  assert.equal(adapters.platformFromUrl("https://kimi.com/chat/1"), "kimi");
+  assert.equal(adapters.platformFromUrl("https://chat.z.ai/c/1"), "zai");
+  assert.equal(adapters.platformFromUrl("https://poe.com/chat/1"), "poe");
+  assert.equal(adapters.platformFromUrl("https://meta.ai/prompt/1"), "meta_ai");
+  assert.equal(adapters.platformFromUrl("https://example.com/"), null);
+  assert.equal(adapters.platformFromUrl("not a url"), null);
+  for (const platform of [
+    "mistral",
+    "qwen",
+    "kimi",
+    "zai",
+    "poe",
+    "meta_ai",
+  ]) {
+    assert.ok(adapters.SUPPORTED_PLATFORMS.includes(platform));
+  }
+});
+
 test("all adapters ignore unrelated URLs", () => {
   const url = new URL("https://example.com/api/whatever");
   assert.equal(adapters.chatgptAdapter.matchesNetwork(url, "GET"), false);
@@ -578,4 +1052,10 @@ test("all adapters ignore unrelated URLs", () => {
   assert.equal(adapters.geminiAdapter.matchesNetwork(url, "POST"), false);
   assert.equal(adapters.grokAdapter.matchesNetwork(url, "POST"), false);
   assert.equal(adapters.deepseekAdapter.matchesNetwork(url, "GET"), false);
+  assert.equal(adapters.mistralAdapter.matchesNetwork(url, "GET"), false);
+  assert.equal(adapters.qwenAdapter.matchesNetwork(url, "POST"), false);
+  assert.equal(adapters.kimiAdapter.matchesNetwork(url, "POST"), false);
+  assert.equal(adapters.zaiAdapter.matchesNetwork(url, "GET"), false);
+  assert.equal(adapters.poeAdapter.matchesNetwork(url, "POST"), false);
+  assert.equal(adapters.metaAiAdapter.matchesNetwork(url, "POST"), false);
 });

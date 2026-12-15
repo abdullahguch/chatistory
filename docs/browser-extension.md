@@ -1,8 +1,9 @@
 # Browser Extension Bridge
 
-The Chatistory browser extension captures ChatGPT, Claude, Gemini, Grok and
-DeepSeek conversations and writes them to the local vault through the loopback-only
-ingest bridge. It never contacts any server other than `127.0.0.1`.
+The Chatistory browser extension captures ChatGPT, Claude, Gemini, Grok,
+DeepSeek, Mistral Le Chat, Qwen, Kimi, Z.ai, Poe and Meta AI conversations and
+writes them to the local vault through the loopback-only ingest bridge. It never
+contacts any server other than `127.0.0.1`.
 
 ## Build and load
 
@@ -65,6 +66,12 @@ Adapters live in `extension/src/content/adapters/`:
 | Gemini | `POST .../batchexecute`, `BardChatUi/data` | XSSI/`wrb.fr` decoding, `c_...`/`r_...` IDs, generated image URLs, prompt extraction from `f.req` |
 | Grok | `/rest/app-chat/conversations/**`, `add_response` | Full conversation trees and NDJSON streaming chunks, response ID merging, generated images, file attachments, prompt synthesis from request body |
 | DeepSeek | `GET /api/v0/chat/history_messages?chat_session_id=...` | `biz_data` unwrapping, `REQUEST`/`RESPONSE`/`THINK`/`FILE`/`SEARCH` fragments, numeric `parent_id` branches, attachment references, `.ds-markdown` DOM fallback |
+| Mistral Le Chat | `GET /api/conversations/<id>` | `versions[]` regenerations kept as sibling branches, selected-version detection, conversation model and timestamps |
+| Qwen | `GET /api/v2/chats/<id>`, `POST /api/v2/chat/completions` | `history.messages` id→message map, native `parentId` branches, `content_list` image generation assets, SSE deltas with prompt synthesis |
+| Kimi | `POST /apiv2/.../ListMessages`, `GET /api/chat/<id>/messages` | Newest-first reversal, `blocks[].text.content` Markdown, tool blocks, `create_time` timestamps, `kimiPlus` / `SCENARIO_*` model inference |
+| Z.ai (GLM) | `GET /api/v1/chats/<id>`, `POST /api/v2/chat/completions` | Tree history with `parentId`, SSE deltas and `reasoning_content` thinking traces |
+| Poe | `POST /api/gql_POST` | Relay `messagesConnection` / `chatOfMessage` edges, microsecond `creationTime`, `human` vs bot authors, `chat_break` filtering |
+| Meta AI | `POST /api/graphql` | `conversation.messages.edges` typed `UserMessage`/`AssistantMessage` renderers, `branchPath` ordering, `sendMessageStream` `composed_text` accumulation |
 
 Malformed entries are skipped per payload; one bad record or a provider format
 change never crashes the page or ingestion pipeline.
@@ -93,8 +100,9 @@ capture time.
 
 ## Popup
 
-- Detects the active tab platform (ChatGPT, Claude, Gemini, Grok, DeepSeek; supports
-  `grok.com`, `x.com/i/grok` and `chat.deepseek.com`).
+- Detects the active tab platform (ChatGPT, Claude, Gemini, Grok, DeepSeek, Mistral Le Chat,
+  Qwen, Kimi, Z.ai, Poe and Meta AI; supports `grok.com`, `x.com/i/grok`, `chat.deepseek.com`,
+  `chat.mistral.ai`, `chat.qwen.ai`, `kimi.com`, `chat.z.ai`, `poe.com` and `meta.ai`).
 - Configures port (default `47821`), bearer token, and automatic-capture toggle.
 - **Test connection** proves the loopback bridge and token work and reports
   whether a vault is open.

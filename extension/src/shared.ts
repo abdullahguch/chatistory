@@ -9,6 +9,12 @@ export const SUPPORTED_PLATFORMS = [
   "gemini",
   "grok",
   "deepseek",
+  "mistral",
+  "qwen",
+  "kimi",
+  "zai",
+  "poe",
+  "meta_ai",
 ] as const;
 export type ExtensionPlatform = (typeof SUPPORTED_PLATFORMS)[number];
 
@@ -98,6 +104,21 @@ export function platformFromUrl(rawUrl: string | undefined | null): ExtensionPla
   if (host === "gemini.google.com") return "gemini";
   if (host === "grok.com" || host === "www.grok.com") return "grok";
   if (host === "chat.deepseek.com" || host === "deepseek.com") return "deepseek";
+  if (host === "chat.mistral.ai" || host === "mistral.ai") return "mistral";
+  if (
+    host === "chat.qwen.ai" ||
+    host === "chat.qwenlm.ai" ||
+    host === "qwen.ai" ||
+    host === "tongyi.aliyun.com"
+  ) {
+    return "qwen";
+  }
+  if (host === "kimi.com" || host === "kimi.moonshot.cn" || host === "www.kimi.com") {
+    return "kimi";
+  }
+  if (host === "chat.z.ai" || host === "z.ai" || host === "chat.zhipuai.cn") return "zai";
+  if (host === "poe.com" || host === "www.poe.com") return "poe";
+  if (host === "meta.ai" || host === "www.meta.ai") return "meta_ai";
   if ((host === "x.com" || host === "twitter.com") && parsed.pathname.startsWith("/i/grok")) {
     return "grok";
   }
@@ -123,6 +144,18 @@ export function platformDisplayName(platform: string | null | undefined): string
       return "Grok";
     case "deepseek":
       return "DeepSeek";
+    case "mistral":
+      return "Mistral Le Chat";
+    case "qwen":
+      return "Qwen Chat";
+    case "kimi":
+      return "Kimi";
+    case "zai":
+      return "Z.ai";
+    case "poe":
+      return "Poe";
+    case "meta_ai":
+      return "Meta AI";
     case "opencode":
       return "OpenCode";
     case "codex":

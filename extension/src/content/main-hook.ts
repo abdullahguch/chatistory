@@ -14,6 +14,21 @@ const PLATFORM_PATTERNS: Partial<Record<Platform, RegExp[]>> = {
     /\/grok\/conversation/i,
   ],
   deepseek: [/^\/api\/v0\/chat\/history_messages/],
+  mistral: [/^\/api\/conversations\/[^/?#]+/],
+  qwen: [
+    /^\/api\/v[12]\/chats\/[^/?#]+/,
+    /^\/api\/v[12]\/chat\/completions/,
+  ],
+  kimi: [
+    /^\/apiv2\/kimi\.gateway\.chat\.v1\.ChatService\/(?:ListMessages|GetChat)/,
+    /^\/api\/chat\/[^/?#]+\/messages/,
+  ],
+  zai: [
+    /^\/api\/v[12]\/chats\/[^/?#]+/,
+    /^\/api\/v[12]\/chat\/completions/,
+  ],
+  poe: [/^\/api\/gql(?:_POST|_GET)?/],
+  meta_ai: [/^\/api\/graphql/],
 };
 
 interface HookState {

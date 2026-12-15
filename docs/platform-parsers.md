@@ -84,3 +84,34 @@
 - Topic metadata (name/timestamps/assistantId) also lives in Redux (`assistants[].topics[]`, `defaultAssistant.topics[]`); when only IndexedDB is exported, use `topics[].name`.
 - v2 desktop SQLite: `Data/cherrystudio.sqlite` / `cherry.db` with `topic` and `message` tables. Messages have `parentId`, `topicId`, `role`, `createdAt` and `data` (AI SDK UI parts under `parts[]` or legacy `blocks[]`); a placeholder `root` message is skipped. v3 backups put the database under `database/cherry.db` inside the ZIP.
 - Import-only: Cherry Studio has no bounded live store across versions.
+
+## 18. Mistral Le Chat (`chat.mistral.ai`)
+- Network: `GET /api/conversations/<id>` returns the conversation with `messages[]`. Assistant entries carry `versions[]` holding every regeneration; `selectedVersion` / `currentVersionIndex` (or a `selected` flag) marks the version shown in the UI.
+- Each version continues the chain from the same parent, so regenerations are stored as sibling branches instead of being flattened. `id`, `createdAt`, `updatedAt` and `model` / `modelId` map directly onto the canonical conversation fields.
+- DOM fallback keeps the rendered Markdown under the conversation id from `/chat/<id>`.
+
+## 19. Qwen Chat (`chat.qwen.ai`)
+- Network: `GET /api/v2/chats/<id>` returns `{ success, data: { chat: { id, title, history: { messages } } } }`. `messages` is an **id→message map**; each entry has `id`, `parentId`, `role`, `content` and epoch-**second** `timestamp`, so the native tree (including regenerated answers sharing one `parentId`) is preserved.
+- Generated images appear in `content_list[]` as `{ phase: "image_gen", content: "<url>" }`; uploaded files keep `filename` / `content_type`.
+- Streaming: `POST /api/v2/chat/completions?chat_id=<id>` returns OpenAI-style SSE deltas (`choices[].delta.content`) mixed with `{ data: { answer } }` snapshots; the request body supplies the prompt and `model`, producing a prompt/answer pair for new chats.
+- DOM fallback mirrors the id from `/c/<id>`.
+
+## 20. Kimi (`kimi.com`)
+- Network: `POST /apiv2/kimi.gateway.chat.v1.ChatService/ListMessages` with `{ chat_id }` returns `{ messages[] }`, **newest-first**, so the adapter reverses it into chronological order. `GetChat` supplies `name` / `title` and timestamps.
+- Message text lives in `blocks[].text.content` (type `TEXT`); tool blocks render as fenced JSON. `create_time` is epoch seconds. The model is inferred from `kimiPlus.name` or a `SCENARIO_*` value.
+- DOM fallback covers `/chat/<id>` and `kimi.com/kimi/<id>`.
+
+## 21. Z.ai / GLM (`chat.z.ai`)
+- Network: `GET /api/v1/chats/<id>` (also `/api/v2/chats/<id>`) returns `{ data: { chat: { id, title, messages } } }`. `messages` may be an id→message map with `parentId`, matching the Qwen tree shape.
+- Streaming: `POST /api/v2/chat/completions` emits SSE events such as `{ data: { delta: { content } } }` plus OpenAI-style `choices[].delta.content`; the request body gives `chat_id`, `model` and the prompt.
+- Thinking deltas (`reasoning_content`) are stored in `thinking_markdown`; DOM fallback handles `/c/<id>`.
+
+## 22. Poe (`poe.com`)
+- Network: GraphQL only (`POST /api/gql_POST`). Conversation history arrives as a Relay connection: `data.chatOfBot.messagesConnection.edges[].node` or `data.chatOfMessage.chat`, with `messageId`, `author`, `text`, `state` and `creationTime` in **microseconds**.
+- `author: "human"` maps to `user`; any other author (the bot display name) maps to `assistant`; `chat_break` nodes are dropped. `defaultBotObject.displayName` becomes `model_slug`. Poe has no native parent ids, so the adapter chains edges in order and preserves every branch the server returns.
+- Answers stream over a WebSocket, which content scripts cannot observe; the DOM fallback (`/chat/<id>`) captures the rendered thread.
+
+## 23. Meta AI (`meta.ai`)
+- History: `POST /api/graphql` with `data.conversation.messages.edges[].node`, where `__typename` is `UserMessage` or `AssistantMessage` and `branchPath` orders the edges. User text is `userContent` / `originalUserPrompt`; assistant text is `contentRenderer.message.content` or `contentRenderer.unified_response.sections[].view_model.primitive.text`; timestamps are epoch ms (`createdAt` / `userCreatedAt`).
+- Streaming: `sendMessageStream` replies are GraphQL envelopes per line — `{ data: { node: { user_message } } }` and `{ data: { node: { bot_response_message: { id, composed_text: { content[] }, streaming_state } } } }`. `composed_text.content[]` accumulates into the answer and the `id` prefix (`<conversationId>_<threadingId>_…`) yields the conversation id.
+- DOM fallback uses `[data-message-type]` / `[data-message-id]` markers and the `/c|chat|prompt/<uuid>` path.
