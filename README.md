@@ -1,10 +1,16 @@
-# Chatistory
+<p align="center">
+  <img src="app-icon.svg" alt="Chatistory logo" width="128" height="128" />
+</p>
 
-**Local-first, privacy-preserving archive for your AI conversations.**
+<h1 align="center">Chatistory</h1>
 
-Chatistory captures conversations from **ChatGPT, Claude, Gemini, Grok, OpenCode and Claude Code**
-into a single portable SQLite vault on your machine — with branch-aware reading, full-text search,
-media preservation and zero cloud telemetry.
+<p align="center"><strong>Local-first, privacy-preserving archive for your AI conversations.</strong></p>
+
+<p align="center">
+  Chatistory captures conversations from <strong>ChatGPT, Claude, Gemini, Grok, OpenCode and
+  Claude Code</strong> into a single portable SQLite vault on your machine — with branch-aware
+  reading, full-text search, media preservation and zero cloud telemetry.
+</p>
 
 - **100% local** — no cloud sync, no telemetry; listeners bind to `127.0.0.1` only.
 - **Tree-aware** — edits and regenerations stay as branches (DAG), never flattened.
