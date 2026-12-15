@@ -123,8 +123,8 @@ Entry point: `importers::import_export(platform, path, vault)` (Tauri command `b
 `api.bulkImport(platform, path)`). `path` may be the extracted archive directory or the primary
 JSON file itself. Supported platforms: `chatgpt`, `claude`, `gemini`, `aider`, `continue`,
 `cline`, `roo_code`, `kilo_code`, `lm_studio`, `jan`, `open_webui`, `anythingllm`,
-`cherry_studio` and `local_llm` (aliases `openai`, `anthropic`, `google`, `takeout`,
-`continue_dev`, `roo`, `kilo`, `lmstudio`, `open-webui`, `anything_llm`, `cherry`, `generic`).
+`cherry_studio`, `chatbox`, `cursor` and `local_llm` (aliases `openai`, `anthropic`, `google`,
+`takeout`, `continue_dev`, `roo`, `kilo`, `lmstudio`, `open-webui`, `anything_llm`, `cherry`).
 Imports use source type `bulk_import` for provider/AI-app archives; adapters that share a live
 watcher parser (Continue.dev, Cline/Roo/Kilo, LM Studio, Jan, Open WebUI, AnythingLLM) keep the
 `desktop_watcher` source type so provenance matches the watcher.
@@ -181,6 +181,15 @@ and counted in `skipped` while remaining entries still import.
 - **Cherry Studio**: accepts a backup ZIP, an extracted `data.json`, a `cherrystudio.sqlite` /
   `cherry.db` file, or a data folder containing one. Both the v1 IndexedDB export and the v2
   SQLite schema are supported; inline/base64 attachments are written to `assets/`.
+- **Chatbox**: accepts a Chatbox session export (`sessions.json`, an array of sessions or a
+  `{ "sessions": [...] }` wrapper) plus a folder of `sessions/<id>.json` files. Message
+  `content` may be a string or a parts array (`text`, `image_url`), and messages are chained in
+  file order because Chatbox keeps no native parent ids.
+- **Cursor**: accepts `state.vscdb` (or the `User`/`globalStorage` folder containing it). Reads
+  `cursorDiskKV` `composerData:<id>` + `bubbleId:<id>:<bubbleId>` rows first, then the legacy
+  `ItemTable` `workbench.panel.aichat.view.aichat.chatdata` blob. Bubble `type` `1` is the user
+  and `2` the assistant; a running Cursor never blocks the import because the database is
+  opened read-only and snapshotted with its `-wal`/`-shm` sidecars when needed.
 - **Generic logs** (`local_llm`): `.json` (`{ "messages": [...] }`, an array of role messages,
   arrays of conversations, `{ request, response }` pairs, nested `conversation`/`chat`/`data`
   wrappers), `.jsonl`/`.ndjson` (one chat-completion record per line or a flat list of role

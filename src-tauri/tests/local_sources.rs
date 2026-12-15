@@ -1903,3 +1903,262 @@ fn copy_dir(source: &Path, target: &Path) {
         }
     }
 }
+
+#[test]
+fn chatbox_import_reads_session_exports_and_parts_arrays() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let export = directory.path().join("chatbox-sessions.json");
+    let payload = serde_json::json!({
+        "sessions": [
+            {
+                "id": "chatbox-1",
+                "name": "Chatbox plan",
+                "model": "gpt-4o",
+                "createdAt": "2025-06-27T10:00:00.000Z",
+                "updatedAt": "2025-06-27T10:05:00.000Z",
+                "messages": [
+                    {
+                        "id": "cb-1",
+                        "role": "user",
+                        "content": "Summarize the plan",
+                        "timestamp": 1751018400000i64
+                    },
+                    {
+                        "id": "cb-2",
+                        "role": "assistant",
+                        "content": [
+                            { "type": "text", "text": "Step one, then step two." },
+                            { "type": "image_url", "image_url": { "url": "https://example.com/plan.png" } }
+                        ],
+                        "timestamp": 1751018405000i64
+                    },
+                    {
+                        "id": "cb-3",
+                        "role": "user",
+                        "content": "Thanks"
+                    }
+                ]
+            }
+        ]
+    });
+    fs::write(&export, payload.to_string()).unwrap();
+
+    let (_vault_dir, vault) = temp_vault();
+    let report = import_export(Platform::Chatbox, &export, &vault).expect("import chatbox");
+    assert_report_matches(&report, "chatbox");
+    assert_eq!(report.conversations_imported, 1);
+    assert_eq!(report.messages_inserted, 3);
+
+    let messages = messages_by_external_id(vault.db());
+    assert_eq!(messages["cb-1"], "Summarize the plan");
+    assert!(messages["cb-2"].contains("Step one, then step two."));
+    assert_eq!(messages["cb-3"], "Thanks");
+
+    let parents = parents_by_external_id(vault.db());
+    assert_eq!(parents["cb-1"], None);
+    assert_eq!(parents["cb-2"].as_deref(), Some("cb-1"));
+    assert_eq!(parents["cb-3"].as_deref(), Some("cb-2"));
+
+    let titles = conversation_titles(vault.db());
+    assert_eq!(titles["chatbox-1"].0, "Chatbox plan");
+    assert_eq!(titles["chatbox-1"].1.as_deref(), Some("gpt-4o"));
+
+    let conversations = conversation_platforms_and_sources(vault.db());
+    assert_eq!(
+        conversations,
+        vec![(
+            "chatbox".to_string(),
+            "bulk_import".to_string(),
+            "chatbox-1".to_string()
+        )]
+    );
+
+    let second = import_export(Platform::Chatbox, &export, &vault).expect("re-import chatbox");
+    assert_eq!(second.messages_inserted, 0);
+    assert_eq!(second.messages_unchanged, 3);
+}
+
+#[test]
+fn chatbox_import_falls_back_to_first_prompt_and_skips_junk_sessions() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let export = directory.path().join("sessions.json");
+    let payload = serde_json::json!([
+        { "id": "empty", "name": "Nothing here", "messages": [] },
+        { "id": "untitled", "messages": [{ "id": "u1", "role": "user", "content": "Only a prompt" }] }
+    ]);
+    fs::write(&export, payload.to_string()).unwrap();
+
+    let (_vault_dir, vault) = temp_vault();
+    let report = import_export(Platform::Chatbox, &export, &vault).expect("import chatbox");
+    assert_eq!(report.conversations_imported, 1);
+    assert_eq!(report.skipped, 1);
+
+    let titles = conversation_titles(vault.db());
+    assert_eq!(titles["untitled"].0, "Only a prompt");
+}
+
+#[test]
+fn chatbox_import_reports_missing_exports_and_bad_json() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let (_vault_dir, vault) = temp_vault();
+
+    let empty = directory.path().join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    let error = import_export(Platform::Chatbox, &empty, &vault).unwrap_err();
+    assert!(matches!(
+        error,
+        chatistory_lib::ChatistoryError::NotFound(_)
+    ));
+
+    let broken = directory.path().join("broken.json");
+    fs::write(&broken, "{ not json").unwrap();
+    let report = import_export(Platform::Chatbox, &broken, &vault).expect("import broken file");
+    assert_eq!(report.conversations_imported, 0);
+    assert_eq!(report.errors.len(), 1);
+}
+
+fn cursor_database(path: &Path, disk_kv: bool) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    if disk_kv {
+        conn.execute_batch("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value BLOB)")
+            .unwrap();
+        let composer = serde_json::json!({
+            "composerId": "composer-1",
+            "name": "Cursor refactor",
+            "createdAt": 1751018400000i64,
+            "lastUpdatedAt": 1751018410000i64,
+            "modelConfig": { "modelName": "claude-sonnet-4" }
+        });
+        conn.execute(
+            "INSERT INTO cursorDiskKV (key, value) VALUES (?1, ?2)",
+            rusqlite::params!["composerData:composer-1", composer.to_string()],
+        )
+        .unwrap();
+
+        let bubbles = [
+            (
+                "bubbleId:composer-1:b2",
+                serde_json::json!({
+                    "bubbleId": "b2",
+                    "type": 2,
+                    "text": "Use a BTreeMap.",
+                    "thinking": "weighing options",
+                    "createdAt": 1751018405000i64
+                }),
+            ),
+            (
+                "bubbleId:composer-1:b1",
+                serde_json::json!({
+                    "bubbleId": "b1",
+                    "type": 1,
+                    "text": "How should I dedupe?",
+                    "createdAt": 1751018401000i64
+                }),
+            ),
+        ];
+        for (key, value) in bubbles {
+            conn.execute(
+                "INSERT INTO cursorDiskKV (key, value) VALUES (?1, ?2)",
+                rusqlite::params![key, value.to_string()],
+            )
+            .unwrap();
+        }
+    } else {
+        conn.execute_batch("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB)")
+            .unwrap();
+        let chatdata = serde_json::json!({
+            "tabs": [{
+                "id": "tab-1",
+                "chatTitle": "Legacy cursor chat",
+                "bubbles": [
+                    { "type": 1, "text": "Old question", "timingInfo": { "clientStartTime": 1751018400000i64 } },
+                    { "type": 2, "text": "Old answer", "timingInfo": { "clientStartTime": 1751018402000i64 } }
+                ]
+            }]
+        });
+        conn.execute(
+            "INSERT INTO ItemTable (key, value) VALUES (?1, ?2)",
+            rusqlite::params![
+                "workbench.panel.aichat.view.aichat.chatdata",
+                chatdata.to_string()
+            ],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn cursor_import_reads_disk_kv_composers_and_orders_bubbles() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let data = directory.path().join("User").join("globalStorage");
+    fs::create_dir_all(&data).unwrap();
+    let database = data.join("state.vscdb");
+    cursor_database(&database, true);
+
+    let (_vault_dir, vault) = temp_vault();
+    let report = import_export(Platform::Cursor, &data, &vault).expect("import cursor");
+    assert_report_matches(&report, "cursor");
+    assert_eq!(report.conversations_imported, 1);
+    assert_eq!(report.messages_inserted, 2);
+
+    let messages = messages_by_external_id(vault.db());
+    assert_eq!(messages["b1"], "How should I dedupe?");
+    assert_eq!(messages["b2"], "Use a BTreeMap.");
+    assert_eq!(
+        thinking_for(vault.db(), "b2").as_deref(),
+        Some("weighing options")
+    );
+
+    let roles = roles_by_external_id(vault.db());
+    assert_eq!(roles["b1"], "user");
+    assert_eq!(roles["b2"], "assistant");
+
+    let parents = parents_by_external_id(vault.db());
+    assert_eq!(parents["b1"], None);
+    assert_eq!(parents["b2"].as_deref(), Some("b1"));
+
+    let titles = conversation_titles(vault.db());
+    assert_eq!(titles["composer-1"].0, "Cursor refactor");
+    assert_eq!(titles["composer-1"].1.as_deref(), Some("claude-sonnet-4"));
+
+    let second = import_export(Platform::Cursor, &database, &vault).expect("re-import cursor");
+    assert_eq!(second.messages_inserted, 0);
+    assert_eq!(second.messages_unchanged, 2);
+}
+
+#[test]
+fn cursor_import_falls_back_to_legacy_item_table_blobs() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let database = directory.path().join("state.vscdb");
+    cursor_database(&database, false);
+
+    let (_vault_dir, vault) = temp_vault();
+    let report = import_export(Platform::Cursor, &database, &vault).expect("import cursor");
+    assert_eq!(report.conversations_imported, 1);
+    assert_eq!(report.messages_inserted, 2);
+
+    let titles = conversation_titles(vault.db());
+    assert_eq!(titles["tab-1"].0, "Legacy cursor chat");
+    assert_eq!(titles["tab-1"].1, None);
+
+    let messages = messages_by_external_id(vault.db());
+    assert_eq!(messages["tab-1:msg-0"], "Old question");
+    assert_eq!(messages["tab-1:msg-1"], "Old answer");
+}
+
+#[test]
+fn cursor_import_reports_databases_without_chat_history() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let database = directory.path().join("state.vscdb");
+    let conn = rusqlite::Connection::open(&database).unwrap();
+    conn.execute_batch("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB)")
+        .unwrap();
+    drop(conn);
+
+    let (_vault_dir, vault) = temp_vault();
+    let error = import_export(Platform::Cursor, &database, &vault).unwrap_err();
+    assert!(matches!(
+        error,
+        chatistory_lib::ChatistoryError::NotFound(_)
+    ));
+}

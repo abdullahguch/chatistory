@@ -23,9 +23,9 @@
 
 <p align="center">
   Chatistory captures conversations from <strong>ChatGPT, Claude, Gemini, Grok, DeepSeek,
-  Mistral Le Chat, Qwen, Kimi, Z.ai, Poe, Meta AI,
-  OpenCode, Claude Code, Codex CLI, Continue.dev, Cline/Roo Code/Kilo Code, Aider, LM Studio,
-  Jan, Open WebUI, AnythingLLM and Cherry Studio</strong> — plus any generic Markdown/JSON
+  Mistral Le Chat, Qwen, Kimi, Z.ai, Poe, Meta AI, Microsoft Copilot, Perplexity, Pi,
+  Character.AI, You.com, OpenCode, Claude Code, Codex CLI, Continue.dev, Cline/Roo Code/Kilo
+  Code, Aider, LM Studio, Jan, Open WebUI, AnythingLLM, Cherry Studio, Chatbox and Cursor</strong> — plus any generic Markdown/JSON
   transcript — into a single portable SQLite vault on your machine, with branch-aware reading,
   full-text search, media preservation and zero cloud telemetry.
 </p>
@@ -75,12 +75,13 @@ npm run build:extension    # outputs extension/dist
 ### Capture sources
 
 - **Browser extension** — ChatGPT, Claude, Gemini, Grok, DeepSeek, Mistral Le Chat, Qwen, Kimi,
-  Z.ai, Poe and Meta AI (network interception + DOM fallback).
+  Z.ai, Poe, Meta AI, Microsoft Copilot, Perplexity, Pi, Character.AI and You.com (network
+  interception + DOM fallback).
 - **Native file watchers** — OpenCode, Claude Code, Codex CLI, Continue.dev, Cline/Roo/Kilo
   tasks, LM Studio chats, Jan threads, Open WebUI and AnythingLLM databases, updated live.
 - **Bulk importers** — ChatGPT, Claude, Gemini Takeout, Aider, Continue.dev, Cline/Roo/Kilo,
-  LM Studio, Jan, Open WebUI, AnythingLLM, Cherry Studio backups and generic
-  Markdown/JSON/JSONL/HTML logs.
+  LM Studio, Jan, Open WebUI, AnythingLLM, Cherry Studio, Chatbox and Cursor history plus
+  generic Markdown/JSON/JSONL/HTML logs.
 
 ---
 
@@ -318,6 +319,15 @@ details: [`docs/browser-extension.md`](docs/browser-extension.md).
     `creationTime`, `human` vs bot authors and `chat_break` filtering.
   - **Meta AI** — `conversation.messages.edges` with `UserMessage`/`AssistantMessage`
     renderers, `branchPath` ordering and `sendMessageStream` `composed_text` accumulation.
+  - **Microsoft Copilot** — `/c/api/conversations/<id>` messages plus `/c/api/chat` NDJSON/SSE
+    text events merged into one answer.
+  - **Perplexity** — `/api/thread/<id>` `parent_uuid` entry chains with `markdown_block`
+    answers and media, plus the growing `text` of `/rest/sse/perplexity_ask`.
+  - **Pi** — `/api/conversations/<id>` history and cumulative `text` stream events with the
+    conversation id from the closing event.
+  - **Character.AI** — `/chat/history/msgs/user/` with `src__is_human` roles and
+    `parent_msg_id`/`origin_id` links, plus `/chat/streaming/` candidate merging.
+  - **You.com** — `streamingSearch` SSE `youChatToken` chunks appended into one answer.
   - Every adapter also exposes a **DOM fallback** used by the popup's *Capture conversation*
     button; malformed payloads are ignored and never crash the pipeline.
 - **Service worker** (`extension/src/background.ts`) — validates payloads, deduplicates repeat
@@ -427,7 +437,7 @@ bridge card instead of crashing.
 | `src-tauri/tests/ingest_server.rs` | Loopback HTTP auth, CORS preflight, no-vault handling, idempotent ingestion, inline assets, source-URL downloads and SHA-256 upload deduplication |
 | `src-tauri/tests/local_sources.rs` | OpenCode/Claude Code/Codex/Continue/VS Code agent adapters, real multi-root `notify` watcher pickup, LM Studio/Jan/Open WebUI/AnythingLLM/Cherry Studio imports, ChatGPT/Claude/Gemini/Aider/Continue/generic importer tests and malformed-entry isolation |
 | `src-tauri/tests/reader_archive.rs` | Reader branching/assets queries, conversation-scoped search, `.aivault` export/merge, asset verification, raw-directory merge and idempotent re-merge |
-| `extension/test/adapters.test.mjs` | Network normalization fixtures for all eleven web platform adapters, streaming merges, host mapping and malformed-payload isolation |
+| `extension/test/adapters.test.mjs` | Network normalization fixtures for all sixteen web platform adapters, streaming merges, host mapping and malformed-payload isolation |
 
 Test fixtures live under `src-tauri/tests/fixtures/` and `extension/test/`.
 

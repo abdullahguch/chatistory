@@ -841,7 +841,15 @@ export function tryParseJson(text: string): unknown {
 
 function promptFromRecord(record: Record<string, unknown>, depth: number): string {
   if (depth > 3) return "";
-  for (const key of ["message", "prompt", "query", "text", "content", "userMessage"]) {
+  for (const key of [
+    "message",
+    "prompt",
+    "query",
+    "query_str",
+    "text",
+    "content",
+    "userMessage",
+  ]) {
     const value = record[key];
     if (typeof value === "string" && value.trim()) {
       return value.trim().slice(0, 20_000);

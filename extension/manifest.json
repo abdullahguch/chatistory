@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Chatistory Bridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Local-only capture bridge that forwards AI conversations to the Chatistory desktop vault.",
   "minimum_chrome_version": "116",
   "permissions": ["storage", "activeTab"],
@@ -134,6 +134,62 @@
     {
       "matches": ["https://meta.ai/*", "https://www.meta.ai/*"],
       "js": ["content/meta_ai.js"],
+      "run_at": "document_start"
+    }
+,
+    {
+      "matches": ["https://copilot.microsoft.com/*"],
+      "js": ["content/copilot-main.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://copilot.microsoft.com/*"],
+      "js": ["content/copilot.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://www.perplexity.ai/*", "https://perplexity.ai/*"],
+      "js": ["content/perplexity-main.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://www.perplexity.ai/*", "https://perplexity.ai/*"],
+      "js": ["content/perplexity.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://pi.ai/*", "https://www.pi.ai/*"],
+      "js": ["content/pi-main.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://pi.ai/*", "https://www.pi.ai/*"],
+      "js": ["content/pi.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://character.ai/*", "https://www.character.ai/*", "https://plus.character.ai/*", "https://neo.character.ai/*"],
+      "js": ["content/character_ai-main.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://character.ai/*", "https://www.character.ai/*", "https://plus.character.ai/*", "https://neo.character.ai/*"],
+      "js": ["content/character_ai.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://you.com/*", "https://www.you.com/*"],
+      "js": ["content/you_com-main.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://you.com/*", "https://www.you.com/*"],
+      "js": ["content/you_com.js"],
       "run_at": "document_start"
     }
   ]

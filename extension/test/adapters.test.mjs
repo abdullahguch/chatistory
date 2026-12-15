@@ -1024,6 +1024,255 @@ test("meta ai rejects malformed payloads", () => {
   );
 });
 
+
+test("copilot normalizes persisted conversations and streamed text events", () => {
+  const history = {
+    conversationId: "cop-1",
+    title: "Copilot test",
+    messages: [
+      {
+        messageId: "c1",
+        author: "user",
+        text: "Help me refactor",
+        createdAt: "2026-01-01T10:00:00.000Z",
+      },
+      {
+        messageId: "c2",
+        author: "bot",
+        text: "Sure, start with modules.",
+        createdAt: "2026-01-01T10:00:05.000Z",
+      },
+    ],
+  };
+
+  const historyUrl = new URL("https://copilot.microsoft.com/c/api/conversations/cop-1");
+  assert.equal(adapters.copilotAdapter.matchesNetwork(historyUrl, "GET"), true);
+  assert.equal(adapters.copilotAdapter.matchesNetwork(historyUrl, "POST"), false);
+
+  const payloads = adapters.copilotAdapter.parseNetwork(
+    historyUrl,
+    JSON.stringify(history),
+    "application/json",
+  );
+  assert.equal(payloads.length, 1);
+  const payload = payloads[0];
+  assert.equal(payload.platform, "copilot");
+  assert.equal(payload.external_id, "cop-1");
+  assert.equal(payload.title, "Copilot test");
+  assert.equal(payload.messages.length, 2);
+  assert.equal(payload.messages[1].external_parent_id, "c1");
+  assert.equal(payload.messages[1].role, "assistant");
+
+  const body = [
+    'data: {"text":"Here "}',
+    'data: {"text":"Here is the answer"}',
+  ].join("\n");
+  const streamUrl = new URL("https://copilot.microsoft.com/c/api/chat");
+  assert.equal(adapters.copilotAdapter.matchesNetwork(streamUrl, "POST"), true);
+  const streamed = adapters.copilotAdapter.parseNetwork(
+    streamUrl,
+    body,
+    "text/event-stream",
+    JSON.stringify({ conversationId: "cop-live", message: "Summarize" }),
+  );
+  assert.equal(streamed.length, 1);
+  assert.equal(streamed[0].external_id, "cop-live");
+  assert.equal(streamed[0].messages.length, 2);
+  assert.equal(streamed[0].messages[0].content_markdown, "Summarize");
+  assert.equal(streamed[0].messages[1].content_markdown, "Here is the answer");
+});
+
+test("copilot rejects malformed payloads", () => {
+  const url = new URL("https://copilot.microsoft.com/c/api/conversations/cop-1");
+  assert.deepEqual(adapters.copilotAdapter.parseNetwork(url, "nope", "application/json"), []);
+  assert.deepEqual(
+    adapters.copilotAdapter.parseNetwork(url, JSON.stringify({ title: "Empty" }), "application/json"),
+    [],
+  );
+});
+
+test("perplexity normalizes thread entries with media and parents", () => {
+  const raw = {
+    thread_id: "pp-1",
+    thread_title: "Perplexity test",
+    entries: [
+      { entry_uuid: "e1", parent_uuid: null, query_str: "What is a vault?" },
+      {
+        entry_uuid: "e2",
+        parent_uuid: "e1",
+        blocks: [
+          { intended_usage: "ask_text", markdown_block: { answer: "A portable folder." } },
+          {
+            intended_usage: "media",
+            media_block: {
+              media_items: [{ url: "https://ppl-ai-file-upload.s3.amazonaws.com/diagram.png" }],
+            },
+          },
+        ],
+      },
+      { entry_uuid: "e3", parent_uuid: "e2", query_str: "Follow-up" },
+    ],
+  };
+
+  const url = new URL("https://www.perplexity.ai/api/thread/pp-1");
+  assert.equal(adapters.perplexityAdapter.matchesNetwork(url, "GET"), true);
+  assert.equal(adapters.perplexityAdapter.matchesNetwork(url, "DELETE"), false);
+
+  const payloads = adapters.perplexityAdapter.parseNetwork(
+    url,
+    JSON.stringify(raw),
+    "application/json",
+  );
+  assert.equal(payloads.length, 1);
+  const payload = payloads[0];
+  assert.equal(payload.platform, "perplexity");
+  assert.equal(payload.external_id, "pp-1");
+  assert.equal(payload.title, "Perplexity test");
+  assert.equal(payload.messages.length, 3);
+
+  const request = payload.messages.find((message) => message.external_message_id === "e1");
+  const answer = payload.messages.find((message) => message.external_message_id === "e2");
+  assert.equal(request.role, "user");
+  assert.equal(request.content_markdown, "What is a vault?");
+  assert.equal(answer.role, "assistant");
+  assert.equal(answer.content_markdown, "A portable folder.");
+  assert.equal(answer.external_parent_id, "e1");
+  assert.equal(answer.assets.length, 1);
+  assert.equal(answer.assets[0].asset_type, "image");
+});
+
+test("perplexity merges the growing ask stream into one answer", () => {
+  const body = [
+    'data: {"backend_uuid":"pp-live","text":"The answer"}',
+    'data: {"backend_uuid":"pp-live","text":"The answer is 4"}',
+  ].join("\n");
+  const url = new URL("https://www.perplexity.ai/rest/sse/perplexity_ask");
+  assert.equal(adapters.perplexityAdapter.matchesNetwork(url, "POST"), true);
+
+  const payloads = adapters.perplexityAdapter.parseNetwork(
+    url,
+    body,
+    "text/event-stream",
+    JSON.stringify({ query_str: "What is 2+2?", params: { model_preference: "sonar" } }),
+  );
+  assert.equal(payloads.length, 1);
+  assert.equal(payloads[0].external_id, "pp-live");
+  assert.equal(payloads[0].model_slug, "sonar");
+  assert.equal(payloads[0].messages[0].content_markdown, "What is 2+2?");
+  assert.equal(payloads[0].messages[1].content_markdown, "The answer is 4");
+});
+
+test("pi reads conversation history and cumulative stream text", () => {
+  const history = {
+    messages: [
+      { id: "p1", role: "user", text: "Question" },
+      { id: "p2", role: "assistant", text: "Answer" },
+    ],
+  };
+  const historyUrl = new URL("https://pi.ai/api/conversations/pi-1");
+  assert.equal(adapters.piAdapter.matchesNetwork(historyUrl, "GET"), true);
+
+  const payloads = adapters.piAdapter.parseNetwork(
+    historyUrl,
+    JSON.stringify(history),
+    "application/json",
+  );
+  assert.equal(payloads.length, 1);
+  assert.equal(payloads[0].external_id, "pi-1");
+  assert.equal(payloads[0].messages.length, 2);
+
+  const body = [
+    'data: {"text":"Hello"}',
+    'data: {"text":"Hello there","conversation":{"id":"pi-live"}}',
+  ].join("\n");
+  const streamUrl = new URL("https://pi.ai/api/chat");
+  assert.equal(adapters.piAdapter.matchesNetwork(streamUrl, "POST"), true);
+  const streamed = adapters.piAdapter.parseNetwork(
+    streamUrl,
+    body,
+    "text/event-stream",
+    JSON.stringify({ text: "Say hi", conversation_id: "pi-live" }),
+  );
+  assert.equal(streamed.length, 1);
+  assert.equal(streamed[0].external_id, "pi-live");
+  assert.equal(streamed[0].messages[0].content_markdown, "Say hi");
+  assert.equal(streamed[0].messages[1].content_markdown, "Hello there");
+});
+
+test("character ai normalizes history messages and streaming turns", () => {
+  const history = {
+    messages: [
+      { id: "m1", text: "Hi bot", src__is_human: true, src__name: "User", src_char: { name: "Alex" } },
+      { id: "m2", text: "Hi human", src__is_human: false, src_char: { name: "Alex" } },
+    ],
+  };
+  const historyUrl = new URL(
+    "https://plus.character.ai/chat/history/msgs/user/?history_external_id=char-1",
+  );
+  assert.equal(adapters.characterAiAdapter.matchesNetwork(historyUrl, "POST"), true);
+  assert.equal(adapters.characterAiAdapter.matchesNetwork(historyUrl, "GET"), false);
+
+  const payloads = adapters.characterAiAdapter.parseNetwork(
+    historyUrl,
+    JSON.stringify(history),
+    "application/json",
+  );
+  assert.equal(payloads.length, 1);
+  assert.equal(payloads[0].platform, "character_ai");
+  assert.equal(payloads[0].external_id, "char-1");
+  assert.equal(payloads[0].messages.length, 2);
+  assert.equal(payloads[0].messages[0].role, "user");
+  assert.equal(payloads[0].messages[1].role, "assistant");
+  assert.equal(payloads[0].messages[1].external_parent_id, "m1");
+
+  const body = [
+    'data: {"turn":{"turn_key":{"turn_id":"t1","chat_id":"char-live"},"primary_candidate_id":"cand-1","candidates":[{"candidate_id":"cand-1","raw_content":"Hello"}]}}',
+    'data: {"turn":{"turn_key":{"turn_id":"t1","chat_id":"char-live"},"primary_candidate_id":"cand-1","candidates":[{"candidate_id":"cand-1","raw_content":"Hello there"}]}}',
+  ].join("\n");
+  const streamUrl = new URL("https://plus.character.ai/chat/streaming/");
+  assert.equal(adapters.characterAiAdapter.matchesNetwork(streamUrl, "POST"), true);
+  const streamed = adapters.characterAiAdapter.parseNetwork(
+    streamUrl,
+    body,
+    "text/event-stream",
+    JSON.stringify({ history_external_id: "char-live", message: "Say hello" }),
+  );
+  assert.equal(streamed.length, 1);
+  assert.equal(streamed[0].external_id, "char-live");
+  assert.equal(streamed[0].messages[1].content_markdown, "Hello there");
+});
+
+test("you.com appends chat tokens into one prompt/answer pair", () => {
+  const body = [
+    'data: {"youChatToken":"Searching "}',
+    'data: {"youChatToken":"done"}',
+  ].join("\n");
+  const url = new URL("https://you.com/api/streamingSearch?q=find+docs&chatId=you-1");
+  assert.equal(adapters.youComAdapter.matchesNetwork(url, "GET"), true);
+  assert.equal(adapters.youComAdapter.matchesNetwork(url, "POST"), false);
+
+  const payloads = adapters.youComAdapter.parseNetwork(url, body, "text/event-stream");
+  assert.equal(payloads.length, 1);
+  assert.equal(payloads[0].platform, "you_com");
+  assert.equal(payloads[0].external_id, "you-1");
+  assert.equal(payloads[0].messages[0].content_markdown, "find docs");
+  assert.equal(payloads[0].messages[1].content_markdown, "Searching done");
+});
+
+test("wave 4 adapters reject malformed payloads", () => {
+  const cases = [
+    [adapters.perplexityAdapter, "https://www.perplexity.ai/api/thread/pp-1"],
+    [adapters.piAdapter, "https://pi.ai/api/conversations/pi-1"],
+    [adapters.characterAiAdapter, "https://plus.character.ai/chat/history/msgs/user/?history_external_id=x"],
+    [adapters.youComAdapter, "https://you.com/api/streamingSearch?q=x"],
+  ];
+  for (const [adapter, raw] of cases) {
+    const url = new URL(raw);
+    assert.deepEqual(adapter.parseNetwork(url, "}{ not json", "application/json"), []);
+    assert.deepEqual(adapter.parseNetwork(url, "", "application/json"), []);
+  }
+});
+
 test("platformFromUrl maps every supported web host", () => {
   assert.equal(adapters.platformFromUrl("https://chat.mistral.ai/chat/1"), "mistral");
   assert.equal(adapters.platformFromUrl("https://chat.qwen.ai/c/1"), "qwen");
@@ -1031,6 +1280,11 @@ test("platformFromUrl maps every supported web host", () => {
   assert.equal(adapters.platformFromUrl("https://chat.z.ai/c/1"), "zai");
   assert.equal(adapters.platformFromUrl("https://poe.com/chat/1"), "poe");
   assert.equal(adapters.platformFromUrl("https://meta.ai/prompt/1"), "meta_ai");
+  assert.equal(adapters.platformFromUrl("https://copilot.microsoft.com/chats/1"), "copilot");
+  assert.equal(adapters.platformFromUrl("https://www.perplexity.ai/search/1"), "perplexity");
+  assert.equal(adapters.platformFromUrl("https://pi.ai/talk"), "pi");
+  assert.equal(adapters.platformFromUrl("https://character.ai/chat/1"), "character_ai");
+  assert.equal(adapters.platformFromUrl("https://you.com/chat/1"), "you_com");
   assert.equal(adapters.platformFromUrl("https://example.com/"), null);
   assert.equal(adapters.platformFromUrl("not a url"), null);
   for (const platform of [
@@ -1040,6 +1294,11 @@ test("platformFromUrl maps every supported web host", () => {
     "zai",
     "poe",
     "meta_ai",
+    "copilot",
+    "perplexity",
+    "pi",
+    "character_ai",
+    "you_com",
   ]) {
     assert.ok(adapters.SUPPORTED_PLATFORMS.includes(platform));
   }
@@ -1058,4 +1317,9 @@ test("all adapters ignore unrelated URLs", () => {
   assert.equal(adapters.zaiAdapter.matchesNetwork(url, "GET"), false);
   assert.equal(adapters.poeAdapter.matchesNetwork(url, "POST"), false);
   assert.equal(adapters.metaAiAdapter.matchesNetwork(url, "POST"), false);
+  assert.equal(adapters.copilotAdapter.matchesNetwork(url, "GET"), false);
+  assert.equal(adapters.perplexityAdapter.matchesNetwork(url, "GET"), false);
+  assert.equal(adapters.piAdapter.matchesNetwork(url, "POST"), false);
+  assert.equal(adapters.characterAiAdapter.matchesNetwork(url, "POST"), false);
+  assert.equal(adapters.youComAdapter.matchesNetwork(url, "GET"), false);
 });

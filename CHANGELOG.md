@@ -1,0 +1,54 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.2.0] - 2026-12-16
+
+Expands capture coverage from the Tier 1 sources to the rest of Tier 2 and the
+first Tier 3 wave, and makes every platform id part of the shared contract.
+
+### Added
+
+- **Browser extension web chats (16 platforms):** ChatGPT, Claude, Gemini,
+  Grok, DeepSeek, Mistral Le Chat, Qwen, Kimi, Z.ai/GLM, Poe, Meta AI, Microsoft
+  Copilot, Perplexity, Pi, Character.AI and You.com, each with network parsing
+  plus a DOM fallback.
+  - Mistral keeps `versions[]` regenerations as sibling branches.
+  - Qwen and Z.ai normalize id→message maps with native `parentId` trees.
+  - Kimi reverses newest-first `ListMessages` and renders `blocks[]`.
+  - Poe reads GraphQL Relay connections with microsecond timestamps.
+  - Meta AI reads typed `UserMessage`/`AssistantMessage` edges and
+    `sendMessageStream` envelopes.
+  - Copilot, Perplexity, Pi, Character.AI and You.com merge streamed deltas
+    into prompt/answer pairs.
+- **Coding agent watchers and importers:** Aider, Continue.dev,
+  Cline/Roo Code/Kilo Code and Codex CLI.
+- **Local AI app watchers and importers:** LM Studio, Jan, Open WebUI,
+  AnythingLLM and Cherry Studio (ZIP `data.json` v1–v5 or SQLite backups).
+- **Chatbox importer** for session exports and `sessions/<id>.json` folders.
+- **Cursor importer** for `state.vscdb` (`cursorDiskKV` composers/bubbles and
+  the legacy `ItemTable` chat blob), opened read-only with WAL-safe snapshots.
+- Platform ids `copilot`, `perplexity`, `pi`, `character_ai`, `you_com` and
+  `chatbox` across the shared contract, Rust enum, labels and schema docs.
+- Parser references for every new platform in `docs/platform-parsers.md` and
+  the extension host table in `docs/browser-extension.md`.
+
+### Changed
+
+- macOS DMG docs now explain the Gatekeeper bypass for unsigned builds, and
+  the release workflow passes optional `APPLE_*` signing/notarization secrets.
+- Extension tests grew from 13 to 34 fixtures covering trees, regenerations,
+  streaming merges, host mapping and malformed-payload isolation.
+
+### Fixed
+
+- Generic import prompt extraction recognizes Perplexity's `query_str` key.
+
+## [0.1.0] - 2026-12-15
+
+First tagged release: local-first vault, loopback ingest bridge, browser
+extension for ChatGPT/Claude/Gemini/Grok, DeepSeek web capture, OpenCode and
+Claude Code watchers, Codex CLI sessions, the ChatGPT/Claude/Gemini/Aider/
+Continue bulk importers and the generic Markdown/JSON/JSONL/HTML importer.

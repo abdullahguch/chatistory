@@ -18,6 +18,11 @@ const platforms = [
   "zai",
   "poe",
   "meta_ai",
+  "copilot",
+  "perplexity",
+  "pi",
+  "character_ai",
+  "you_com",
 ];
 const watch = process.argv.includes("--watch");
 

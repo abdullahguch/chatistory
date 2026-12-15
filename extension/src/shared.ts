@@ -1,7 +1,7 @@
 import type { Platform } from "@chatistory/shared";
 
 export const DEFAULT_PORT = 47821;
-export const EXTENSION_VERSION = "0.1.0";
+export const EXTENSION_VERSION = "0.2.0";
 
 export const SUPPORTED_PLATFORMS = [
   "chatgpt",
@@ -15,6 +15,11 @@ export const SUPPORTED_PLATFORMS = [
   "zai",
   "poe",
   "meta_ai",
+  "copilot",
+  "perplexity",
+  "pi",
+  "character_ai",
+  "you_com",
 ] as const;
 export type ExtensionPlatform = (typeof SUPPORTED_PLATFORMS)[number];
 
@@ -119,6 +124,13 @@ export function platformFromUrl(rawUrl: string | undefined | null): ExtensionPla
   if (host === "chat.z.ai" || host === "z.ai" || host === "chat.zhipuai.cn") return "zai";
   if (host === "poe.com" || host === "www.poe.com") return "poe";
   if (host === "meta.ai" || host === "www.meta.ai") return "meta_ai";
+  if (host === "copilot.microsoft.com") return "copilot";
+  if (host === "perplexity.ai" || host === "www.perplexity.ai") return "perplexity";
+  if (host === "pi.ai" || host === "www.pi.ai") return "pi";
+  if (host === "character.ai" || host === "www.character.ai" || host === "beta.character.ai") {
+    return "character_ai";
+  }
+  if (host === "you.com" || host === "www.you.com") return "you_com";
   if ((host === "x.com" || host === "twitter.com") && parsed.pathname.startsWith("/i/grok")) {
     return "grok";
   }
@@ -156,6 +168,16 @@ export function platformDisplayName(platform: string | null | undefined): string
       return "Poe";
     case "meta_ai":
       return "Meta AI";
+    case "copilot":
+      return "Microsoft Copilot";
+    case "perplexity":
+      return "Perplexity";
+    case "pi":
+      return "Pi";
+    case "character_ai":
+      return "Character.AI";
+    case "you_com":
+      return "You.com";
     case "opencode":
       return "OpenCode";
     case "codex":
@@ -182,6 +204,8 @@ export function platformDisplayName(platform: string | null | undefined): string
       return "Cherry Studio";
     case "jan":
       return "Jan";
+    case "chatbox":
+      return "Chatbox";
     case "cursor":
       return "Cursor";
     case "local_llm":

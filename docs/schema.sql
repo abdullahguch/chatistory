@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 
 CREATE TABLE IF NOT EXISTS conversations (
     id TEXT PRIMARY KEY,                      -- Internal UUIDv7
-    platform TEXT NOT NULL,                   -- 'chatgpt' | 'claude' | 'gemini' | 'grok' | 'deepseek' | 'mistral' | 'qwen' | 'kimi' | 'zai' | 'poe' | 'meta_ai' | 'opencode' | 'claude_code' | 'codex' | 'aider' | 'continue_dev' | 'cline' | 'roo_code' | 'kilo_code' | 'lm_studio' | 'open_webui' | 'anythingllm' | 'cherry_studio' | 'jan' | 'cursor' | 'local_llm'
+    platform TEXT NOT NULL,                   -- 'chatgpt' | 'claude' | 'gemini' | 'grok' | 'deepseek' | 'mistral' | 'qwen' | 'kimi' | 'zai' | 'poe' | 'meta_ai' | 'copilot' | 'perplexity' | 'pi' | 'character_ai' | 'you_com' | 'opencode' | 'claude_code' | 'codex' | 'aider' | 'continue_dev' | 'cline' | 'roo_code' | 'kilo_code' | 'lm_studio' | 'open_webui' | 'anythingllm' | 'cherry_studio' | 'jan' | 'chatbox' | 'cursor' | 'local_llm'
     source_type TEXT NOT NULL,                -- 'web_extension' | 'desktop_watcher' | 'bulk_import' | 'local_api'
     external_id TEXT NOT NULL,                -- Provider's native conversation/session ID
     title TEXT NOT NULL DEFAULT 'Untitled',

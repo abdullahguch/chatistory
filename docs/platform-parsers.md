@@ -115,3 +115,39 @@
 - History: `POST /api/graphql` with `data.conversation.messages.edges[].node`, where `__typename` is `UserMessage` or `AssistantMessage` and `branchPath` orders the edges. User text is `userContent` / `originalUserPrompt`; assistant text is `contentRenderer.message.content` or `contentRenderer.unified_response.sections[].view_model.primitive.text`; timestamps are epoch ms (`createdAt` / `userCreatedAt`).
 - Streaming: `sendMessageStream` replies are GraphQL envelopes per line — `{ data: { node: { user_message } } }` and `{ data: { node: { bot_response_message: { id, composed_text: { content[] }, streaming_state } } } }`. `composed_text.content[]` accumulates into the answer and the `id` prefix (`<conversationId>_<threadingId>_…`) yields the conversation id.
 - DOM fallback uses `[data-message-type]` / `[data-message-id]` markers and the `/c|chat|prompt/<uuid>` path.
+
+## 24. Chatbox (`chatboxai.app`)
+- Import-only. Live sessions live in the renderer's IndexedDB, which no stable file layout exposes, so the importer reads Chatbox's own exports: a JSON array of sessions, a `{ "sessions": [...] }` wrapper, or a folder of `sessions/<id>.json` files.
+- Session shape: `{ id, name, messages[], createdAt, updatedAt, model }`. Messages are `{ id, role, content, timestamp }`; `content` is either a Markdown string or a parts array (`image_url`, `text`), and images become vault assets.
+- Chatbox stores no parent ids, so the importer chains messages in stored order and de-duplicates by message id.
+
+## 25. Cursor (`state.vscdb`)
+- Storage: `<User>/globalStorage/state.vscdb` (macOS `~/Library/Application Support/Cursor/`, Windows `%APPDATA%/Cursor/`, Linux `~/.config/Cursor/`).
+- **0.45+**: table `cursorDiskKV` holds `composerData:<composerId>` (composer metadata and often an ordered `conversation[]`) and `bubbleId:<composerId>:<bubbleId>` (individual messages). Bubble `type` is `1` for the user and `2` for the assistant, `text` is Markdown, `createdAt` is epoch milliseconds and `timingInfo.clientStartTime` is the fallback.
+- **Older**: table `ItemTable`, key `workbench.panel.aichat.view.aichat.chatdata` → `{ tabs: [{ id, chatTitle, bubbles: [{ type, text, timingInfo }] }] }`.
+- Values may be TEXT or BLOB JSON. The database is opened read-only (and snapshotted with `-wal`/`-shm` when locked). Bubbles are ordered by `createdAt` because SQLite sorts the composite keys lexicographically.
+- Cursor has no export flow, so this is import-only; no watcher is registered.
+
+## 26. Microsoft Copilot (`copilot.microsoft.com`)
+- Network: `GET /c/api/conversations/<id>` returns `{ conversationId, title, messages[] }` with `messageId`, `author` (`user` / `bot`), `text` and `createdAt`.
+- Streaming: `POST /c/api/chat` emits NDJSON/SSE events. Text arrives in `text`, `delta` (string or `{ content }`), `message.text` or OpenAI-style `choices[].delta.content`; every shape is merged into one answer, and the request body (`conversationId`, `message`) supplies the id and prompt.
+- DOM fallback covers `/chats/<id>`.
+
+## 27. Perplexity (`perplexity.ai`)
+- Network: `GET /api/thread/<id>` returns `{ thread_id, thread_title, entries[] }`. Entries form a `parent_uuid` chain: user turns carry `query_str`, answers carry `blocks[]` where `markdown_block.answer` is the Markdown and `media_block.media_items[]` holds generated images.
+- Streaming: `POST /rest/sse/perplexity_ask` sends `{ backend_uuid, text, params }` events where `text` is the full answer so far, so the last value wins. The request body (`query_str`, `params.model_preference`) supplies the prompt and model.
+- DOM fallback covers `/search/<id>`.
+
+## 28. Pi (`pi.ai`)
+- Network: `GET /api/conversations/<id>` returns `{ messages: [{ role, text }] }`; the closing stream event repeats the conversation id.
+- Streaming: `POST /api/chat` SSE events carry cumulative `text` and finally `conversation.id`; the request body (`text`, `conversation_id`) supplies the prompt.
+- DOM fallback covers `/talk/<id>`.
+
+## 29. Character.AI (`character.ai`)
+- Network: `POST /chat/history/msgs/user/?history_external_id=<id>` returns `messages[]` with `id`, `text`, `src__is_human` (user vs assistant), `src_char.name`, and optional `parent_msg_id` / `origin_id` links; the chat id comes from the query string.
+- Streaming: `POST /chat/streaming/` sends SSE turns with `turn_key.chat_id`, `primary_candidate_id` and `candidates[].raw_content`; candidate text grows over the stream and the primary candidate wins.
+- DOM fallback covers `/chat/<id>`. Hosts: `character.ai`, `plus.character.ai`, `neo.character.ai`.
+
+## 30. You.com (`you.com`)
+- Streaming: `GET /api/streamingSearch` (and `POST /api/chat`) send SSE events with `youChatToken` chunks; tokens are appended, while `youChatServerMessage.chatId` / `chatId` identify the conversation.
+- The query string (`q`, `chatId`, `model`) or the request body supplies the prompt, id and model; there is no stable history endpoint, so the DOM fallback (`/chat/<id>`) covers reloaded conversations.

@@ -424,11 +424,13 @@ fn parse_import_platform(value: &str) -> Result<Platform> {
         "anythingllm" | "anything_llm" => Ok(Platform::Anythingllm),
         "cherry" | "cherry_studio" | "cherry-studio" => Ok(Platform::CherryStudio),
         "jan" | "jan_ai" => Ok(Platform::Jan),
+        "chatbox" => Ok(Platform::Chatbox),
+        "cursor" | "cursor_ide" => Ok(Platform::Cursor),
         "local" | "local_llm" | "generic" => Ok(Platform::LocalLlm),
         other => Err(ChatistoryError::InvalidPayload(format!(
             "unknown import platform {other:?}; expected chatgpt, claude, gemini, aider, \
              continue, cline, roo_code, kilo_code, lm_studio, open_webui, anythingllm, \
-             cherry_studio, jan or local_llm"
+             cherry_studio, chatbox, cursor, jan or local_llm"
         ))),
     }
 }

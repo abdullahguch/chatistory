@@ -29,6 +29,21 @@ const PLATFORM_PATTERNS: Partial<Record<Platform, RegExp[]>> = {
   ],
   poe: [/^\/api\/gql(?:_POST|_GET)?/],
   meta_ai: [/^\/api\/graphql/],
+  copilot: [
+    /^\/c\/api\/chat/,
+    /^\/c\/api\/conversations\/[^/?#]+/,
+  ],
+  perplexity: [
+    /^\/api\/thread\/[^/?#]+/,
+    /^\/rest\/sse\/perplexity_ask/,
+  ],
+  pi: [/^\/api\/chat/, /^\/api\/(?:v1\/)?conversations\/[^/?#]+/],
+  character_ai: [
+    /^\/chat\/history\/msgs\/user/,
+    /^\/chat\/streaming/,
+    /^\/turns/,
+  ],
+  you_com: [/^\/api\/streamingSearch/, /^\/api\/chat/],
 };
 
 interface HookState {

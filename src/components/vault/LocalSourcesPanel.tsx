@@ -48,6 +48,8 @@ const PLATFORMS = [
   { value: "open_webui", label: "Open WebUI data folder (webui.db)" },
   { value: "anythingllm", label: "AnythingLLM storage folder (anythingllm.db)" },
   { value: "cherry_studio", label: "Cherry Studio backup (.zip / .json / data folder)" },
+  { value: "chatbox", label: "Chatbox session export (.json / sessions folder)" },
+  { value: "cursor", label: "Cursor chat history (state.vscdb)" },
   { value: "local_llm", label: "Generic markdown/JSON/JSONL/HTML logs" },
 ];
 
@@ -93,8 +95,9 @@ export function LocalSourcesPanel({
             Live file watchers ingest OpenCode, Claude Code, Codex CLI, Continue.dev,
             Cline/Roo/Kilo tasks, LM Studio chats, Jan threads, Open WebUI and
             AnythingLLM conversations as they change. Bulk import ChatGPT, Claude,
-            Gemini Takeout, Aider histories, Continue stores, local AI app data and
-            generic markdown/JSON logs without uploading anything off this machine.
+            Gemini Takeout, Aider histories, Continue stores, Chatbox and Cursor
+            history, local AI app data and generic markdown/JSON logs without
+            uploading anything off this machine.
           </p>
         </div>
         <div className="flex items-center gap-2">

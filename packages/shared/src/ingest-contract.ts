@@ -10,6 +10,11 @@ export type Platform =
   | 'zai'
   | 'poe'
   | 'meta_ai'
+  | 'copilot'
+  | 'perplexity'
+  | 'pi'
+  | 'character_ai'
+  | 'you_com'
   | 'opencode'
   | 'codex'
   | 'claude_code'
@@ -23,6 +28,7 @@ export type Platform =
   | 'anythingllm'
   | 'cherry_studio'
   | 'jan'
+  | 'chatbox'
   | 'cursor'
   | 'local_llm';
 

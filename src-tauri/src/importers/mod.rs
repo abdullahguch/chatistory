@@ -8,10 +8,12 @@
 
 mod aider;
 mod anythingllm;
+mod chatbox;
 mod chatgpt;
 mod cherry_studio;
 mod claude;
 mod continue_dev;
+mod cursor;
 mod gemini;
 mod generic;
 mod html;
@@ -110,6 +112,8 @@ pub fn import_export(platform: Platform, path: &Path, vault: &Vault) -> Result<I
         Platform::OpenWebUi => open_webui::import(path, vault),
         Platform::Anythingllm => anythingllm::import(path, vault),
         Platform::CherryStudio => cherry_studio::import(path, vault),
+        Platform::Chatbox => chatbox::import(path, vault),
+        Platform::Cursor => cursor::import(path, vault),
         Platform::LocalLlm => generic::import(path, vault),
         other => Err(ChatistoryError::InvalidPayload(format!(
             "no bulk importer exists for platform {other}"

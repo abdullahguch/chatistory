@@ -72,6 +72,11 @@ Adapters live in `extension/src/content/adapters/`:
 | Z.ai (GLM) | `GET /api/v1/chats/<id>`, `POST /api/v2/chat/completions` | Tree history with `parentId`, SSE deltas and `reasoning_content` thinking traces |
 | Poe | `POST /api/gql_POST` | Relay `messagesConnection` / `chatOfMessage` edges, microsecond `creationTime`, `human` vs bot authors, `chat_break` filtering |
 | Meta AI | `POST /api/graphql` | `conversation.messages.edges` typed `UserMessage`/`AssistantMessage` renderers, `branchPath` ordering, `sendMessageStream` `composed_text` accumulation |
+| Microsoft Copilot | `GET /c/api/conversations/<id>`, `POST /c/api/chat` | `messages[]` with `author` user/bot, streamed `text` / `delta` / OpenAI deltas merged into one answer |
+| Perplexity | `GET /api/thread/<id>`, `POST /rest/sse/perplexity_ask` | `parent_uuid` entry chains, `markdown_block.answer`, `media_block` images, growing `text` stream |
+| Pi | `GET /api/conversations/<id>`, `POST /api/chat` | Plain `role`/`text` messages, cumulative stream `text`, conversation id from the closing event |
+| Character.AI | `POST /chat/history/msgs/user/`, `POST /chat/streaming/` | `src__is_human` roles, `src_char` names, `parent_msg_id`/`origin_id` links, candidate `raw_content` merging |
+| You.com | `GET /api/streamingSearch`, `POST /api/chat` | `youChatToken` chunk appending, conversation id from server messages or query string |
 
 Malformed entries are skipped per payload; one bad record or a provider format
 change never crashes the page or ingestion pipeline.
@@ -101,8 +106,10 @@ capture time.
 ## Popup
 
 - Detects the active tab platform (ChatGPT, Claude, Gemini, Grok, DeepSeek, Mistral Le Chat,
-  Qwen, Kimi, Z.ai, Poe and Meta AI; supports `grok.com`, `x.com/i/grok`, `chat.deepseek.com`,
-  `chat.mistral.ai`, `chat.qwen.ai`, `kimi.com`, `chat.z.ai`, `poe.com` and `meta.ai`).
+  Qwen, Kimi, Z.ai, Poe, Meta AI, Microsoft Copilot, Perplexity, Pi, Character.AI and You.com;
+  supports `grok.com`, `x.com/i/grok`, `chat.deepseek.com`, `chat.mistral.ai`, `chat.qwen.ai`,
+  `kimi.com`, `chat.z.ai`, `poe.com`, `meta.ai`, `copilot.microsoft.com`, `perplexity.ai`,
+  `pi.ai`, `character.ai` and `you.com`).
 - Configures port (default `47821`), bearer token, and automatic-capture toggle.
 - **Test connection** proves the loopback bridge and token work and reports
   whether a vault is open.
