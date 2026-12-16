@@ -366,13 +366,18 @@ Linux: `.deb` / `.AppImage`).
 Cross-platform installers are built by
 [`.github/workflows/release.yml`](.github/workflows/release.yml):
 
-- Pushing a version tag (for example `git tag v0.1.0 && git push origin v0.1.0`) or running the
+- Pushing a version tag (for example `git tag v0.2.0 && git push origin v0.2.0`) or running the
   workflow manually builds:
   - **macOS** — universal `.dmg` (Apple Silicon + Intel) on `macos-latest`.
   - **Linux** — `.deb` and `.AppImage` on `ubuntu-22.04`.
   - **Windows** — `.msi` (WiX) and `.exe` (NSIS) on `windows-latest`.
   - **Browser extension** — typechecked, tested and packaged as `chatistory-extension.zip`
     (`extension/dist`).
+
+macOS signing and notarization are opt-in: set the `APPLE_SIGNING_ENABLED` repository variable to
+`true` once the `APPLE_*` secrets hold a valid Developer ID `.p12` certificate, its password,
+`APPLE_ID`, `APPLE_PASSWORD` (app-specific password) and `APPLE_TEAM_ID`. Without it the DMG is
+unsigned and needs the Gatekeeper bypass described in [Install](#install).
 - Tag builds create a **draft GitHub Release** with all installers and the extension zip attached.
   Manual runs upload the same files as workflow artifacts.
 - macOS builds are unsigned unless signing secrets are configured. Add
