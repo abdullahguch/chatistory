@@ -408,6 +408,24 @@ open /Applications/Chatistory.app
 
 Future releases that are signed with a Developer ID and notarized will open without this step.
 
+### Local builds and local signing
+
+- **Signing is already off by default.** The release workflow only exports the Apple
+  variables when the `APPLE_SIGNING_ENABLED` repository variable is `true`, so nothing has to be
+  disabled to get an unsigned build.
+- **Locally built apps are not quarantined.** `npm run tauri:build` writes the bundle to
+  `src-tauri/target/release/bundle/`; because it never passed through a browser download, macOS
+  opens it without the Gatekeeper prompt.
+- **Ad-hoc signing** works for local use: `codesign --force --deep --sign - Chatistory.app`.
+- **Self-signed certificate** (Keychain Access → Certificate Assistant → Create a Certificate,
+  type *Code Signing*): sign with `codesign --force --deep --sign "Chatistory Dev" Chatistory.app`
+  and mark it *Always Trust* in Keychain Access. It only satisfies your own machine — other Macs
+  still see an untrusted developer, and a quarantined download still needs *Open Anyway* or the
+  `xattr` removal above.
+- **Notarization cannot be done for free.** It requires a paid Apple Developer Program
+  membership and a Developer ID certificate; a free Apple ID can only produce development
+  certificates that Gatekeeper rejects on other machines.
+
 ---
 
 ## Ingest bridge quick start
