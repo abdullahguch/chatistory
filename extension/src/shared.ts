@@ -1,7 +1,7 @@
 import type { Platform } from "@chatistory/shared";
 
 export const DEFAULT_PORT = 47821;
-export const EXTENSION_VERSION = "0.2.0";
+export const EXTENSION_VERSION = "0.2.1";
 
 export const SUPPORTED_PLATFORMS = [
   "chatgpt",

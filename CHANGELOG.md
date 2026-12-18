@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-19
+
+- macOS releases are now Developer ID signed and notarized when the
+  `APPLE_SIGNING_ENABLED` repository variable is `true` and the `APPLE_*`
+  secrets are configured, so the DMG opens without a Gatekeeper prompt.
+- Parser references and extension host docs cover the full 16-platform web
+  capture set.
+
 ## [0.2.0] - 2026-12-16
 
 Expands capture coverage from the Tier 1 sources to the rest of Tier 2 and the

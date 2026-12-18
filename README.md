@@ -366,7 +366,7 @@ Linux: `.deb` / `.AppImage`).
 Cross-platform installers are built by
 [`.github/workflows/release.yml`](.github/workflows/release.yml):
 
-- Pushing a version tag (for example `git tag v0.2.0 && git push origin v0.2.0`) or running the
+- Pushing a version tag (for example `git tag v0.2.1 && git push origin v0.2.1`) or running the
   workflow manually builds:
   - **macOS** — universal `.dmg` (Apple Silicon + Intel) on `macos-latest`.
   - **Linux** — `.deb` and `.AppImage` on `ubuntu-22.04`.
