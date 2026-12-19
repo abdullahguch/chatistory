@@ -84,5 +84,12 @@ export interface IngestConversationPayload {
   created_at: number; // Unix epoch ms
   updated_at: number; // Unix epoch ms
   metadata?: Record<string, unknown>;
+  /**
+   * When true, the payload is a complete authoritative snapshot of the
+   * conversation and the backend prunes stored messages missing from it.
+   * Used when a browser extension re-captures a conversation via its history
+   * API to remove stale fragmented messages from earlier captures.
+   */
+  replace_messages?: boolean;
   messages: IngestMessage[];
 }

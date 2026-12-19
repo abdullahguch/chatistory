@@ -106,7 +106,12 @@ export function installContentRelay(adapter: Adapter): void {
       sendResponse: (response: CaptureResponse) => void,
     ) => {
       if (!message || typeof message !== "object") return false;
-      const record = message as { type?: unknown; skipIfNetworkCaptured?: unknown };
+      const record = message as {
+        type?: unknown;
+        skipIfNetworkCaptured?: unknown;
+        platform?: unknown;
+        url?: unknown;
+      };
       const type = record.type;
       if (type === "chatistory:ping") {
         sendResponse({ ok: true, platform: adapter.platform, messages: 0 });
@@ -128,8 +133,45 @@ export function installContentRelay(adapter: Adapter): void {
           });
         return true;
       }
+      if (type === "chatistory:capture-url") {
+        if (
+          typeof record.url !== "string" ||
+          typeof adapter.fetchConversationByUrl !== "function"
+        ) {
+          sendResponse({ ok: false, unsupported: true });
+          return false;
+        }
+        if (
+          typeof record.platform === "string" &&
+          record.platform !== adapter.platform
+        ) {
+          sendResponse({ ok: false, unsupported: true });
+          return false;
+        }
+        adapter
+          .fetchConversationByUrl(record.url)
+          .then(async (payload) => {
+            if (!payload) {
+              sendResponse({ ok: false, unsupported: true });
+              return;
+            }
+            const result = await sendIngestDetailed(payload);
+            sendResponse({
+              ...result,
+              viaApi: true,
+              platform: adapter.platform,
+              conversationTitle: payload.title,
+              messages: payload.messages.length,
+            });
+          })
+          .catch((error: unknown) => {
+            sendResponse({ ok: false, unsupported: true, error: String(error) });
+          });
+        return true;
+      }
       if (type === "chatistory:capture") {
-        if (record.skipIfNetworkCaptured === true && networkCaptureSeen) {
+        const hasDirectFetch = typeof adapter.fetchConversationByUrl === "function";
+        if (!hasDirectFetch && record.skipIfNetworkCaptured === true && networkCaptureSeen) {
           void waitForNetworkIngest().then(() => {
             if (networkCaptureOk) {
               sendResponse({
@@ -167,14 +209,25 @@ export function installContentRelay(adapter: Adapter): void {
 }
 
 async function captureFromCurrentPage(adapter: Adapter): Promise<IngestResult> {
-  let payload;
-  try {
-    payload = adapter.captureFromDom(document, window.location);
-  } catch (error: unknown) {
-    return {
-      ok: false,
-      error: `DOM capture failed: ${error instanceof Error ? error.message : String(error)}`,
-    };
+  let payload = null;
+  let viaApi = false;
+  if (typeof adapter.fetchConversationByUrl === "function") {
+    try {
+      payload = await adapter.fetchConversationByUrl(window.location.href);
+      viaApi = payload !== null;
+    } catch {
+      payload = null;
+    }
+  }
+  if (!payload) {
+    try {
+      payload = adapter.captureFromDom(document, window.location);
+    } catch (error: unknown) {
+      return {
+        ok: false,
+        error: `DOM capture failed: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
   }
   if (!payload) {
     return {
@@ -183,9 +236,14 @@ async function captureFromCurrentPage(adapter: Adapter): Promise<IngestResult> {
         "No visible conversation could be captured on this page. Open a conversation with messages and try again.",
     };
   }
+  const metadataSource =
+    payload.metadata && typeof payload.metadata === "object"
+      ? (payload.metadata as Record<string, unknown>).source
+      : undefined;
   const result = await sendIngestDetailed(payload);
   return {
     ...result,
+    viaApi: viaApi || metadataSource === "history_api",
     platform: adapter.platform,
     conversationTitle: payload.title,
     messages: payload.messages.length,

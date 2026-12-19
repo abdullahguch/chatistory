@@ -88,6 +88,17 @@ function createChromeMock(options = {}) {
     },
     async sendMessage(tabId, message) {
       sentMessages.push({ tabId, message });
+      if (message?.type === "chatistory:capture-url") {
+        if (options.captureUrlHandler) {
+          return options.captureUrlHandler(message, sentMessages);
+        }
+        const index = sentMessages.filter(
+          (entry) => entry.message?.type === "chatistory:capture-url",
+        ).length - 1;
+        const result = options.captureUrlResults?.[index];
+        if (result) return result;
+        return { ok: false, unsupported: true };
+      }
       if (message?.type === "chatistory:capture") {
         const index = created.findIndex((tab) => tab.id === tabId);
         const result = options.captureResults?.[index];
@@ -240,4 +251,107 @@ test("bulk capture rejects invalid requests and unsupported platforms", async ()
   });
   assert.equal(noValidUrls.ok, false);
   assert.equal(mock.created.length, 0);
+});
+
+
+test("bulk capture prefers direct history API from the source tab without opening tabs", async () => {
+  const mock = createChromeMock({
+    captureUrlResults: [
+      { ok: true, viaApi: true, messages: 4 },
+      { ok: true, viaApi: true, duplicate: true, messages: 4 },
+      { ok: false, viaApi: true, error: "Bridge unreachable" },
+    ],
+  });
+  background.installBulkCapture({
+    tabLoadTimeoutMs: 100,
+    settleMs: 5,
+    captureAttempts: 1,
+    captureRetryMs: 5,
+    apiDelayMs: 0,
+  });
+
+  const response = await new Promise((resolve) => {
+    mock.runtimeOnMessage.emit(
+      {
+        type: "chatistory:bulk-start",
+        platform: "gemini",
+        urls: [
+          "https://gemini.google.com/app/c_aaa111",
+          "https://gemini.google.com/app/c_bbb222",
+          "https://gemini.google.com/app/c_ccc333",
+        ],
+      },
+      { tab: { id: 77 } },
+      resolve,
+    );
+  });
+  assert.deepEqual(response, { ok: true, total: 3 });
+
+  await waitUntil(() => mock.storage.local.bulkStatus?.state === "done");
+
+  const status = mock.storage.local.bulkStatus;
+  assert.equal(status.total, 3);
+  assert.equal(status.processed, 3);
+  assert.equal(status.captured, 1);
+  assert.equal(status.skipped, 1);
+  assert.equal(status.failed, 1);
+  assert.match(status.failures[0], /Bridge unreachable/);
+  assert.equal(mock.created.length, 0);
+  assert.equal(mock.removed.length, 0);
+
+  const directCalls = mock.sentMessages.filter(
+    (entry) => entry.message?.type === "chatistory:capture-url",
+  );
+  assert.equal(directCalls.length, 3);
+  assert.deepEqual(
+    directCalls.map((entry) => entry.message.url),
+    [
+      "https://gemini.google.com/app/c_aaa111",
+      "https://gemini.google.com/app/c_bbb222",
+      "https://gemini.google.com/app/c_ccc333",
+    ],
+  );
+  assert.ok(directCalls.every((entry) => entry.tabId === 77));
+  assert.ok(directCalls.every((entry) => entry.message.platform === "gemini"));
+  assert.equal(mock.storage.session.bulkJob, undefined);
+});
+
+test("bulk capture falls back to background tabs when direct API is unsupported", async () => {
+  const mock = createChromeMock({
+    captureUrlResults: [{ ok: false, unsupported: true }],
+    captureResults: [{ ok: true, viaNetwork: true, messages: 0 }],
+  });
+  background.installBulkCapture({
+    tabLoadTimeoutMs: 100,
+    settleMs: 5,
+    captureAttempts: 1,
+    captureRetryMs: 5,
+    apiDelayMs: 0,
+  });
+
+  const response = await new Promise((resolve) => {
+    mock.runtimeOnMessage.emit(
+      {
+        type: "chatistory:bulk-start",
+        platform: "gemini",
+        urls: ["https://gemini.google.com/app/c_aaa111"],
+      },
+      { tab: { id: 88 } },
+      resolve,
+    );
+  });
+  assert.equal(response.ok, true);
+  await waitUntil(() => mock.storage.local.bulkStatus?.state === "done");
+  assert.equal(mock.created.length, 1);
+  assert.equal(mock.storage.local.bulkStatus.captured, 1);
+  assert.ok(
+    mock.sentMessages.some(
+      (entry) => entry.message?.type === "chatistory:capture-url",
+    ),
+  );
+  assert.ok(
+    mock.sentMessages.some(
+      (entry) => entry.message?.type === "chatistory:capture",
+    ),
+  );
 });

@@ -113,7 +113,7 @@ async function refreshPageContext(): Promise<void> {
   updateCaptureButtons();
   if (captureHint) {
     captureHint.textContent = currentPlatform
-      ? `Capture the visible ${platformDisplayName(currentPlatform)} conversation, or the whole history list loaded in this tab.`
+      ? `Capture the visible ${platformDisplayName(currentPlatform)} conversation, or sync every conversation in your history with one click.`
       : "Open a ChatGPT, Claude, Gemini or Grok conversation to capture it.";
   }
 }
@@ -149,13 +149,13 @@ function renderBulkStatus(status: BulkJobStatus | null | undefined): void {
 
   if (bulkLine) {
     if (status.state === "running") {
-      bulkLine.textContent = `Capturing ${processed}/${total} from ${platform}…`;
+      bulkLine.textContent = `Syncing ${processed}/${total} from ${platform}…`;
     } else if (status.state === "done") {
-      bulkLine.textContent = `Finished ${platform} — ${processed}/${total} conversations.`;
+      bulkLine.textContent = `Finished syncing ${platform} — ${processed}/${total} conversations.`;
     } else if (status.state === "cancelled") {
-      bulkLine.textContent = `Cancelled after ${processed}/${total} conversations.`;
+      bulkLine.textContent = `Sync cancelled after ${processed}/${total} conversations.`;
     } else {
-      bulkLine.textContent = `Bulk capture failed${status.error ? `: ${status.error}` : "."}`;
+      bulkLine.textContent = `History sync failed${status.error ? `: ${status.error}` : "."}`;
     }
   }
 
@@ -348,7 +348,7 @@ captureAllButton?.addEventListener("click", () => {
     const tab = await getActiveTab();
     const platform = platformFromUrl(tab?.url);
     if (!tab?.id || !platform) {
-      showMessage("Open a ChatGPT, Claude, Gemini or Grok history page first.", "error");
+      showMessage("Open a supported AI chat or history page first.", "error");
       return;
     }
 
@@ -374,11 +374,11 @@ captureAllButton?.addEventListener("click", () => {
       }
       if (result.ok) {
         showMessage(
-          `Found ${result.total ?? 0} conversations. Capturing in background tabs — you can close this popup; reopen it to see progress.`,
+          `Found ${result.total ?? 0} conversations. Syncing history — you can close this popup; reopen it to see progress.`,
           "ok",
         );
       } else {
-        showMessage(result.error ?? "Bulk capture could not start.", "error");
+        showMessage(result.error ?? "History sync could not start.", "error");
       }
     } catch (error: unknown) {
       const detail = error instanceof Error ? error.message : String(error);
@@ -397,7 +397,7 @@ captureAllButton?.addEventListener("click", () => {
 bulkCancelButton?.addEventListener("click", () => {
   void (async () => {
     if (bulkCancelButton) bulkCancelButton.disabled = true;
-    showMessage("Cancelling bulk capture…", "info");
+    showMessage("Cancelling sync…", "info");
     try {
       await chrome.runtime.sendMessage({ type: "chatistory:bulk-cancel" });
     } catch {

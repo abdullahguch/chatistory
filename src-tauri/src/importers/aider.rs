@@ -182,6 +182,7 @@ pub fn build_payload(path: &Path) -> Result<Option<IngestConversationPayload>> {
         updated_at,
         metadata: payload_metadata,
         messages,
+        replace_messages: false,
     }))
 }
 

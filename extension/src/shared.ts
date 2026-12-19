@@ -1,7 +1,7 @@
 import type { Platform } from "@chatistory/shared";
 
 export const DEFAULT_PORT = 47821;
-export const EXTENSION_VERSION = "0.2.2";
+export const EXTENSION_VERSION = "0.2.3";
 
 export const SUPPORTED_PLATFORMS = [
   "chatgpt",
@@ -48,6 +48,10 @@ export interface IngestResult {
   duplicate?: boolean;
   /** True when the page-world network hook already forwarded this conversation. */
   viaNetwork?: boolean;
+  /** True when the content script fetched the complete conversation directly. */
+  viaApi?: boolean;
+  /** The content script cannot fetch this URL directly; use a tab instead. */
+  unsupported?: boolean;
   status?: number;
   error?: string;
   details?: IngestDetails;
@@ -189,7 +193,7 @@ const RESERVED_CONVERSATION_IDS = new Set([
 export const CONVERSATION_LINK_PATTERNS: Record<ExtensionPlatform, RegExp> = {
   chatgpt: /^\/c\/([^/?#]+)\/?$/,
   claude: /^\/chat\/([^/?#]+)\/?$/,
-  gemini: /^\/app\/([^/?#]+)\/?$/,
+  gemini: /^(?:\/u\/\d+)?\/app\/([^/?#]+)\/?$/,
   grok: /^\/(?:c|chat|conversations?)\/([^/?#]+)\/?$/,
   deepseek: /^\/a\/chat\/s\/([^/?#]+)\/?$/,
   mistral: /^\/chat\/([^/?#]+)\/?$/,

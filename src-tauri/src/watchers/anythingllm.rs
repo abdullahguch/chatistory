@@ -385,6 +385,7 @@ fn build_conversation(group: TurnGroup) -> Option<ParsedConversation> {
             updated_at,
             metadata,
             messages,
+            replace_messages: false,
         },
         prepared,
         updated_at,

@@ -282,6 +282,7 @@ fn build_payload(conversation: &Value) -> Result<Option<IngestConversationPayloa
         updated_at: updated_at.max(latest_message_time),
         metadata,
         messages,
+        replace_messages: false,
     }))
 }
 

@@ -453,6 +453,7 @@ fn legacy_conversations(
                 updated_at,
                 metadata,
                 messages,
+                replace_messages: false,
             },
             prepared,
         ));
@@ -881,6 +882,7 @@ fn build_sqlite_conversation(topic: TopicRow) -> (IngestConversationPayload, Vec
             updated_at,
             metadata,
             messages,
+            replace_messages: false,
         },
         prepared,
     )

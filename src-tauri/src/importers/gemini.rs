@@ -424,6 +424,7 @@ fn build_payload(
             updated_at: updated_at.max(created_at),
             metadata,
             messages,
+            replace_messages: false,
         },
         prepared,
     ))

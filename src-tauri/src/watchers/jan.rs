@@ -244,6 +244,7 @@ pub fn build_thread(
             updated_at,
             metadata,
             messages,
+            replace_messages: false,
         },
         prepared,
     )))

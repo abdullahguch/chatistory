@@ -326,6 +326,7 @@ pub fn build_task(dir: &Path) -> Result<Option<(IngestConversationPayload, Vec<P
             updated_at,
             metadata,
             messages,
+            replace_messages: false,
         },
         prepared,
     )))

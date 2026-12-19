@@ -13,6 +13,14 @@ export interface Adapter {
   ): IngestConversationPayload[];
   /** Best-effort capture of the currently rendered conversation. */
   captureFromDom(doc: Document, location: Location): IngestConversationPayload | null;
+  /**
+   * Optional direct fetch of a complete conversation using the provider's own
+   * API from the active tab. Returns null when unavailable so callers can fall
+   * back to tab-based capture or DOM extraction.
+   */
+  fetchConversationByUrl?(
+    url: string,
+  ): Promise<IngestConversationPayload | null>;
 }
 
 export const PAGE_MESSAGE_SOURCE = "chatistory-extension";

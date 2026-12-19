@@ -532,6 +532,7 @@ fn build_conversation(
             updated_at,
             metadata,
             messages,
+            replace_messages: false,
         },
         prepared,
         updated_at,

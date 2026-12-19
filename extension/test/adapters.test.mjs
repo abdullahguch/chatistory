@@ -560,6 +560,331 @@ test("gemini decodes batchexecute responses, prompt and generated images", () =>
   );
 });
 
+function geminiHistoryTurn({
+  rid,
+  prompt,
+  attachments = null,
+  candidates = [],
+  selected = "",
+  model = "",
+  timestamp = null,
+}) {
+  const turn = [];
+  turn[0] = [null, rid];
+  turn[2] = [[prompt, 0, null, null, attachments]];
+  const assistant = [];
+  assistant[0] = candidates.map((candidate) => {
+    const block = [];
+    block[0] = candidate.rcid;
+    block[1] = [candidate.text];
+    if (candidate.model) block[21] = candidate.model;
+    return block;
+  });
+  assistant[3] = selected;
+  if (model) assistant[21] = model;
+  turn[3] = assistant;
+  if (timestamp) turn[4] = timestamp;
+  return turn;
+}
+
+function geminiRpcBody(rpcid, payload) {
+  const row = ["wrb.fr", rpcid, JSON.stringify(payload), null, null, null, "generic"];
+  return `)]}'\n\n123\n${JSON.stringify([row])}\n45\n[["di",1]]\n`;
+}
+
+test("gemini history RPC normalizes ordered turns, branches, attachments and pruning flag", () => {
+  const attachment = [
+    null,
+    "image",
+    "diagram.png",
+    "https://example.test/diagram.png",
+    null,
+    "asset-token-1",
+    null,
+    null,
+    null,
+    null,
+    null,
+    "image/png",
+  ];
+  const history = [
+    [
+      // API returns newest turns first.
+      geminiHistoryTurn({
+        rid: "r_second",
+        prompt: "Second prompt",
+        attachments: [[null, null, null, [attachment], null]],
+        candidates: [
+          { rcid: "rc_second", text: "Selected second answer", model: "gemini-2.5-pro" },
+          { rcid: "rc_second_alt", text: "Alternative second answer", model: "gemini-2.5-pro" },
+        ],
+        selected: "rc_second_alt",
+        timestamp: [1700000200, 500000000],
+      }),
+      geminiHistoryTurn({
+        rid: "r_first",
+        prompt: "First prompt",
+        candidates: [{ rcid: "rc_first", text: "First answer" }],
+        selected: "rc_first",
+        model: "gemini-2.5-pro",
+        timestamp: [1700000100, 0],
+      }),
+    ],
+    null,
+  ];
+
+  const url = new URL(
+    "https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=hNvQHb",
+  );
+  const requestBody = `f.req=${encodeURIComponent(
+    JSON.stringify([[["hNvQHb", JSON.stringify(["c_abc123", 1000, null, 1, [0], [4], null, 1]), null, "generic"]]]),
+  )}&at=token`;
+  const payloads = adapters.geminiAdapter.parseNetwork(
+    url,
+    geminiRpcBody("hNvQHb", history),
+    "application/json",
+    requestBody,
+  );
+  assert.equal(payloads.length, 1);
+  const payload = payloads[0];
+  assert.equal(payload.platform, "gemini");
+  assert.equal(payload.external_id, "c_abc123");
+  assert.equal(payload.replace_messages, true);
+  assert.equal(payload.metadata.source, "history_api");
+  assert.equal(payload.metadata.truncated, false);
+  assert.equal(payload.title, "First prompt");
+  assert.equal(payload.model_slug, "gemini-2.5-pro");
+  assert.equal(payload.created_at, 1700000100000);
+  assert.equal(payload.updated_at, 1700000200500);
+
+  const byId = new Map(payload.messages.map((message) => [message.external_message_id, message]));
+  assert.equal(byId.size, 5);
+  const roles = payload.messages.map((message) => `${message.role}:${message.external_message_id}`);
+  assert.deepEqual(roles, [
+    "user:u-r_first",
+    "assistant:a-rc_first",
+    "user:u-r_second",
+    "assistant:a-rc_second",
+    "assistant:a-rc_second_alt",
+  ]);
+  assert.equal(byId.get("u-r_first").external_parent_id, null);
+  assert.equal(byId.get("a-rc_first").external_parent_id, "u-r_first");
+  assert.equal(byId.get("u-r_second").external_parent_id, "a-rc_first");
+  // Both regenerated candidates are siblings under the user prompt.
+  assert.equal(byId.get("a-rc_second").external_parent_id, "u-r_second");
+  assert.equal(byId.get("a-rc_second_alt").external_parent_id, "u-r_second");
+  assert.equal(byId.get("a-rc_first").content_markdown, "First answer");
+  assert.equal(byId.get("a-rc_second").content_markdown, "Selected second answer");
+  assert.equal(byId.get("a-rc_second_alt").content_markdown, "Alternative second answer");
+  assert.equal(byId.get("u-r_second").assets.length, 1);
+  assert.equal(byId.get("u-r_second").assets[0].source_url, "https://example.test/diagram.png");
+  assert.equal(byId.get("u-r_second").assets[0].mime_type, "image/png");
+});
+
+test("gemini history normalization marks truncated responses without pruning", () => {
+  const history = [
+    [
+      geminiHistoryTurn({
+        rid: "r_1",
+        prompt: "Hello",
+        candidates: [{ rcid: "rc_1", text: "Hi there" }],
+        selected: "rc_1",
+      }),
+    ],
+    "next-page-cursor",
+  ];
+  const payload = adapters.normalizeGeminiHistory(history, {
+    externalId: "c_truncated1",
+    title: "Truncated",
+  });
+  assert.ok(payload);
+  assert.equal(payload.metadata.truncated, true);
+  assert.equal(payload.replace_messages, undefined);
+});
+
+test("gemini stream generate merges cumulative frames into one assistant message", () => {
+  const innerRequest = [];
+  innerRequest[0] = ["hi", 0, null, null, null, null, 0];
+  const requestBody = `f.req=${encodeURIComponent(
+    JSON.stringify([null, JSON.stringify(innerRequest)]),
+  )}&at=token`;
+  const part = (text) => [
+    null,
+    ["c_stream1234", "r_stream1"],
+    null,
+    null,
+    [["rc_stream1", [text]]],
+  ];
+  const frame = (payload) =>
+    JSON.stringify([["wrb.fr", null, JSON.stringify(payload), null, null, null, "generic"]]);
+  const body = `)]}'\n\n10\n${frame(part("Hel"))}\n12\n${frame(part("Hello world"))}\n`;
+  const url = new URL(
+    "https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate?rt=c",
+  );
+  const payloads = adapters.geminiAdapter.parseNetwork(url, body, "text/plain", requestBody);
+  assert.equal(payloads.length, 1);
+  const payload = payloads[0];
+  assert.equal(payload.external_id, "c_stream1234");
+  assert.equal(payload.messages.length, 2);
+  assert.equal(payload.messages[0].role, "user");
+  assert.equal(payload.messages[0].content_markdown, "hi");
+  assert.equal(payload.messages[1].role, "assistant");
+  assert.equal(payload.messages[1].external_message_id, "a-rc_stream1");
+  assert.equal(payload.messages[1].content_markdown, "Hello world");
+  assert.equal(payload.messages[1].external_parent_id, payload.messages[0].external_message_id);
+});
+
+test("gemini API environment reads session tokens, build label and reqid", () => {
+  const doc = {
+    documentElement: {
+      innerHTML:
+        '<script>"SNlM0e":"TOKEN_abc123","cfb2h":"BL_FROM_HTML","FdrFJe":"-12345"</script>',
+    },
+  };
+  const perf = {
+    getEntriesByType: () => [
+      {
+        name: "https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=abc&bl=BL_FROM_PERF&f.sid=98765&_reqid=70000",
+      },
+    ],
+  };
+  const env = adapters.buildGeminiApiEnv(
+    doc,
+    { origin: "https://gemini.google.com", pathname: "/u/2/app/c_abc123" },
+    perf,
+  );
+  assert.deepEqual(env, {
+    origin: "https://gemini.google.com",
+    prefix: "/u/2",
+    at: "TOKEN_abc123",
+    bl: "BL_FROM_PERF",
+    sid: "98765",
+    reqid: 70000,
+  });
+});
+
+test("gemini list RPC paginates through every conversation and caches titles", async () => {
+  const calls = [];
+  const fetchImpl = async (input, init) => {
+    calls.push({ url: new URL(input), init });
+    const payload =
+      calls.length === 1
+        ? [null, "cursor-2", [["c_aaaa1111", "First title"]]]
+        : [null, "", [["c_bbbb2222", "Second title"]]];
+    return {
+      ok: true,
+      text: async () => geminiRpcBody("MaZiqc", payload),
+    };
+  };
+  const urls = await adapters.listGeminiConversationUrls(
+    "https://gemini.google.com/u/2/app",
+    {
+      fetchImpl,
+      retryDelayMs: 0,
+      env: {
+        origin: "https://gemini.google.com",
+        prefix: "/u/2",
+        at: "TOKEN_abc123",
+        bl: "BL_TEST",
+        sid: "98765",
+        reqid: 50000,
+      },
+    },
+  );
+  assert.deepEqual(urls, [
+    "https://gemini.google.com/u/2/app/aaaa1111",
+    "https://gemini.google.com/u/2/app/bbbb2222",
+  ]);
+  assert.equal(calls.length, 2);
+  for (const [index, call] of calls.entries()) {
+    assert.equal(call.url.searchParams.get("rpcids"), "MaZiqc");
+    assert.equal(call.url.searchParams.get("source-path"), "/u/2/app");
+    assert.equal(call.url.searchParams.get("bl"), "BL_TEST");
+    assert.equal(call.url.searchParams.get("f.sid"), "98765");
+    assert.equal(call.init.method, "POST");
+    assert.equal(call.init.credentials, "include");
+    assert.equal(call.init.headers["X-Same-Domain"], "1");
+    assert.equal(call.init.headers["x-goog-ext-73010989-jspb"], "[0]");
+    assert.equal(call.init.headers["x-goog-ext-73010990-jspb"], "[0,0,0]");
+    assert.match(
+      call.init.headers["x-goog-ext-525001261-jspb"],
+      /^\[1,null,null,null,null,null,null,null,\[4,5,6,8\],null,null,null,null,null,3,1,"[0-9A-F-]+"\]$/,
+    );
+    assert.match(call.init.headers["Content-Type"], /application\/x-www-form-urlencoded/);
+    const form = new URLSearchParams(call.init.body);
+    assert.equal(form.get("at"), "TOKEN_abc123");
+    const outer = JSON.parse(form.get("f.req"));
+    const rpc = outer[0][0];
+    assert.equal(rpc[0], "MaZiqc");
+    assert.equal(rpc[3], "generic");
+    const args = JSON.parse(rpc[1]);
+    assert.equal(args[0], 20);
+    assert.equal(args[1], index === 0 ? null : "cursor-2");
+    assert.deepEqual(args[2], [0, null, 1]);
+    if (index > 0) {
+      const previous = Number(calls[index - 1].url.searchParams.get("_reqid"));
+      const current = Number(call.url.searchParams.get("_reqid"));
+      assert.equal(current - previous, 100000);
+    }
+  }
+});
+
+test("gemini history fetch sends the structured RPC and returns replaceable payload", async () => {
+  let captured;
+  const fetchImpl = async (input, init) => {
+    captured = { url: new URL(input), init };
+    const history = [
+      [
+        geminiHistoryTurn({
+          rid: "r_fetch",
+          prompt: "Fetched prompt",
+          candidates: [{ rcid: "rc_fetch", text: "Fetched answer" }],
+          selected: "rc_fetch",
+          model: "gemini-2.5-flash",
+        }),
+      ],
+      null,
+    ];
+    return {
+      ok: true,
+      text: async () => geminiRpcBody("hNvQHb", history),
+    };
+  };
+  const payload = await adapters.fetchGeminiConversationPayload(
+    "https://gemini.google.com/app/c_abcd1234",
+    {
+      fetchImpl,
+      retryDelayMs: 0,
+      title: "Known title",
+      env: {
+        origin: "https://gemini.google.com",
+        prefix: "",
+        at: "TOKEN_abc123",
+        bl: "BL_TEST",
+        sid: "98765",
+        reqid: 10000,
+      },
+    },
+  );
+  assert.ok(payload);
+  assert.equal(payload.external_id, "c_abcd1234");
+  assert.equal(payload.title, "Known title");
+  assert.equal(payload.replace_messages, true);
+  assert.equal(payload.messages.length, 2);
+  assert.equal(payload.messages[1].content_markdown, "Fetched answer");
+
+  assert.equal(captured.url.searchParams.get("rpcids"), "hNvQHb");
+  assert.equal(captured.url.searchParams.get("source-path"), "/app/abcd1234");
+  const form = new URLSearchParams(captured.init.body);
+  const outer = JSON.parse(form.get("f.req"));
+  const rpc = outer[0][0];
+  assert.equal(rpc[0], "hNvQHb");
+  const args = JSON.parse(rpc[1]);
+  assert.equal(args[0], "c_abcd1234");
+  assert.equal(args[1], 1000);
+  assert.deepEqual(args.slice(2), [null, 1, [0], [4], null, 1]);
+});
+
 test("gemini returns nothing for malformed batchexecute bodies", () => {
   const url = new URL(
     "https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=abc",

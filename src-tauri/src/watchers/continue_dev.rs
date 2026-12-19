@@ -259,6 +259,7 @@ pub fn build_payload(
             updated_at: modified,
             metadata,
             messages,
+            replace_messages: false,
         },
         prepared,
     )))

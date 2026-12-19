@@ -35,8 +35,9 @@ then reload any open AI conversation tab so the content scripts re-inject.
    capture, and press **Save**.
 4. Press **Test connection**. A reachable bridge with an open vault reports the
    conversation/message counters.
-5. Use **Capture conversation** to force a DOM capture of the currently visible
-   conversation (works even when network interception misses a response).
+5. Use **Capture conversation** to capture the currently visible conversation.
+   On Gemini the extension fetches the complete conversation history through the
+   web history API; other platforms use their network response or DOM fallback.
 
 If a port is already occupied, the desktop app shows the bind error in the
 bridge panel; set the popup's port to the bridge's actual listening port.
@@ -63,7 +64,7 @@ Adapters live in `extension/src/content/adapters/`:
 | --- | --- | --- |
 | ChatGPT | `GET /backend-api/conversation/<id>` | `mapping` DAG → native parent IDs, sibling regeneration branches, image/audio asset pointers, attachment metadata |
 | Claude | `GET /api/organizations/.../chat_conversations/<id>` | `chat_messages[]`, `thinking` → `thinking_markdown`, `tool_use`/`tool_result` blocks, attachments with extracted text |
-| Gemini | `POST .../batchexecute`, `BardChatUi/data` | XSSI/`wrb.fr` decoding, `c_...`/`r_...` IDs, generated image URLs, prompt extraction from `f.req` |
+| Gemini | `POST .../batchexecute` (`MaZiqc` list, `hNvQHb` full history), `StreamGenerate` | Structured history turns with sibling regeneration branches, `c_...` conversation IDs, session tokens (`SNlM0e`/`bl`/`f.sid`), monotonic `_reqid`, cumulative stream frames merged per reply, user attachments and generated images, prompt extraction from `f.req` |
 | Grok | `/rest/app-chat/conversations/**`, `add_response` | Full conversation trees and NDJSON streaming chunks, response ID merging, generated images, file attachments, prompt synthesis from request body |
 | DeepSeek | `GET /api/v0/chat/history_messages?chat_session_id=...` | `biz_data` unwrapping, `REQUEST`/`RESPONSE`/`THINK`/`FILE`/`SEARCH` fragments, numeric `parent_id` branches, attachment references, `.ds-markdown` DOM fallback |
 | Mistral Le Chat | `GET /api/conversations/<id>` | `versions[]` regenerations kept as sibling branches, selected-version detection, conversation model and timestamps |
@@ -113,43 +114,54 @@ capture time.
 - Configures port (default `47821`), bearer token, and automatic-capture toggle.
 - **Test connection** proves the loopback bridge and token work and reports
   whether a vault is open.
-- **Capture conversation** asks the active tab's content script to run the DOM
-  fallback.
-- **Capture all in this tab** starts a bulk capture of every conversation linked
-  from the active platform tab's history sidebar (see below).
+- **Capture conversation** asks the active tab's content script to capture the
+  current conversation (Gemini full history API first, then network/DOM fallback).
+- **Sync all conversations** starts a full-history sync of every conversation
+  found for the active platform tab (see below).
 - **Last capture** shows the most recent result and survives popup close.
 
-## Bulk capture
+## Full history sync
 
 Opening every conversation one by one is slow once a history has dozens or
 hundreds of chats. With a supported platform tab open:
 
-1. Open the history sidebar (or the full chat list) and make sure the
-   conversations you want are listed.
-2. Open the extension popup and press **Capture all in this tab**.
-3. The content script scans the tab's conversation links, scrolls lazy-loaded
-   history containers to reveal more entries, and merges platform listings when
-   available (ChatGPT and Claude list APIs). It then hands the URL list to the
-   service worker and shows a progress card with **Cancel bulk capture**.
-4. The service worker visits each URL sequentially in an inactive background
-   tab. It waits for the page to load, lets the network hook ingest the
-   conversation, and closes the tab again. If no network payload was recognized,
-   it falls back to the adapter's DOM capture. Conversations are ingested
-   through the same loopback bridge and are idempotent, so re-running a batch is
-   safe.
+1. Open the platform tab (for Gemini, any `gemini.google.com` page works; for
+   ChatGPT and Claude a logged-in page is enough).
+2. Open the extension popup and press **Sync all conversations**.
+3. The content script enumerates conversations through the platform list API
+   when available (ChatGPT, Claude and Gemini) and otherwise scans the history
+   sidebar, scrolling lazy-loaded containers to reveal more entries. It shows a
+   progress card with **Cancel sync**.
+4. For Gemini, the content script fetches each conversation's complete history
+   directly from the open tab's session (`hNvQHb`) and sends it to the local
+   bridge without opening extra tabs. A complete history response is marked
+   `replace_messages: true`, so stale fragmented messages from earlier captures
+   are pruned and the stored tree matches Gemini's turns and branches.
+5. For other platforms, or when a Gemini direct fetch is unavailable, the
+   service worker visits each URL sequentially in an inactive background tab. It
+   waits for the page to load, lets the network hook ingest the conversation,
+   and closes the tab again. If no network payload was recognized, it falls back
+   to the adapter's DOM capture. Conversations are ingested through the same
+   loopback bridge and are idempotent, so re-running a sync is safe.
 
 Notes:
 
-- The tab you started from stays open; background tabs briefly open and close
-  in the window. Progress is stored in `chrome.storage.local`, so closing and
-  reopening the popup shows the latest batch status.
+- The tab you started from stays open. Progress is stored in
+  `chrome.storage.local`, so closing and reopening the popup shows the latest
+  sync status.
+- If a Gemini API call cannot use the page session, the extension falls back to
+  the background-tab capture for that URL. If the whole listing fails, it falls
+  back to scanning links in the sidebar.
 - Depending on the provider, the sidebar may only load recent chats. For a
-  complete archive use the desktop app's **Local sources → Bulk import archive**
-  (ChatGPT/Claude `conversations.json`, Google Takeout `MyActivity.json` for
-  Gemini).
+  complete archive when no listing API is available, use the desktop app's
+  **Local sources → Bulk import archive** (ChatGPT/Claude `conversations.json`,
+  Google Takeout `MyActivity.json` for Gemini).
 - If the popup reports that no conversation links were found, expand the
   history sidebar, let it finish loading, reload the tab after installing or
   reloading the extension, and try again.
+- Gemini direct history fetch uses the active tab's session tokens
+  (`SNlM0e`, `bl`, `f.sid`). Reload open Gemini tabs after updating the
+  extension so the content script can read the current session.
 
 ## Assets
 

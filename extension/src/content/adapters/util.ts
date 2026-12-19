@@ -278,6 +278,8 @@ export interface PayloadInput {
   updatedAt?: number;
   messages: IngestMessage[];
   metadata?: Record<string, unknown>;
+  /** Complete authoritative snapshot: backend removes messages not present. */
+  replaceMessages?: boolean;
 }
 
 export function finalizePayload(input: PayloadInput): IngestConversationPayload | null {
@@ -333,6 +335,7 @@ export function finalizePayload(input: PayloadInput): IngestConversationPayload 
     workspace_path: null,
     created_at: createdAt,
     updated_at: updatedAt,
+    ...(input.replaceMessages ? { replace_messages: true } : {}),
     metadata: input.metadata ?? { capturedVia: "browser_extension" },
     messages,
   };

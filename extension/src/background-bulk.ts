@@ -27,12 +27,14 @@ const TAB_LOAD_TIMEOUT_MS = 25_000;
 const SETTLE_MS = 2600;
 const CAPTURE_ATTEMPTS = 4;
 const CAPTURE_RETRY_MS = 1300;
+const API_DELAY_MS = 220;
 
 interface BulkTiming {
   tabLoadTimeoutMs: number;
   settleMs: number;
   captureAttempts: number;
   captureRetryMs: number;
+  apiDelayMs: number;
 }
 
 let timing: BulkTiming = {
@@ -40,6 +42,7 @@ let timing: BulkTiming = {
   settleMs: SETTLE_MS,
   captureAttempts: CAPTURE_ATTEMPTS,
   captureRetryMs: CAPTURE_RETRY_MS,
+  apiDelayMs: API_DELAY_MS,
 };
 
 interface PersistedJob {
@@ -201,6 +204,24 @@ async function requestTabCapture(tabId: number): Promise<IngestResult | null> {
   return null;
 }
 
+async function requestTabUrlCapture(
+  tabId: number,
+  platform: ExtensionPlatform,
+  url: string,
+): Promise<IngestResult | null> {
+  try {
+    const response: unknown = await chrome.tabs.sendMessage(tabId, {
+      type: "chatistory:capture-url",
+      platform,
+      url,
+    });
+    if (response && typeof response === "object") return response as IngestResult;
+  } catch {
+    // The source tab may have been closed or reloaded.
+  }
+  return null;
+}
+
 async function runJob(job: PersistedJob): Promise<void> {
   let state: BulkJobStatus["state"] = "done";
   let jobError: string | undefined;
@@ -221,6 +242,44 @@ async function runJob(job: PersistedJob): Promise<void> {
       let tabId: number | null = null;
       let captured = false;
       let failureMessage = "No conversation was captured";
+
+      // Prefer the content script's direct history API fetch from the active
+      // platform tab: complete conversation tree, no background tabs, no
+      // virtualized DOM truncation.
+      if (job.sourceTabId !== undefined) {
+        const direct = await requestTabUrlCapture(job.sourceTabId, job.platform, url);
+        if (direct?.ok && direct.viaApi) {
+          captured = true;
+          if (!direct.duplicate) {
+            job.captured += 1;
+          } else {
+            job.skipped += 1;
+          }
+          job.index += 1;
+          await persistJob(job);
+          await writeStatus(buildStatus(job, "running"));
+          if (job.index < job.urls.length && !cancelRequested) {
+            await delay(timing.apiDelayMs);
+          }
+          continue;
+        }
+        if (direct && direct.ok === false && direct.unsupported !== true) {
+          // The content script reached the bridge but the capture failed;
+          // surface the real error instead of opening a doomed background tab.
+          failureMessage = (direct.error ?? failureMessage).slice(0, 140);
+          job.failed += 1;
+          if (job.failures.length < MAX_FAILURES) {
+            job.failures.push(`${shortUrl(url)} — ${failureMessage}`);
+          }
+          job.index += 1;
+          await persistJob(job);
+          await writeStatus(buildStatus(job, "running"));
+          if (job.index < job.urls.length && !cancelRequested) {
+            await delay(timing.apiDelayMs);
+          }
+          continue;
+        }
+      }
 
       try {
         const tab = await chrome.tabs.create({ url, active: false });

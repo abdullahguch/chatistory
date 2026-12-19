@@ -36,6 +36,7 @@ function fingerprint(payload: IngestConversationPayload): string {
     platform: payload.platform,
     external_id: payload.external_id,
     title: payload.title,
+    replace_messages: payload.replace_messages === true,
     messages: payload.messages.map((message) => ({
       id: message.external_message_id,
       parent: message.external_parent_id ?? null,

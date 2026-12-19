@@ -411,6 +411,7 @@ fn build_payload(
         updated_at,
         metadata: payload_metadata,
         messages,
+        replace_messages: false,
     })
 }
 

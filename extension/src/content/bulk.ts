@@ -4,6 +4,7 @@ import {
   isWebPlatform,
   platformDisplayName,
 } from "../shared";
+import { listGeminiConversationUrls } from "./adapters/gemini";
 import type { Adapter } from "./adapters/types";
 import { isRecord } from "./adapters/util";
 
@@ -189,6 +190,7 @@ async function listPlatformConversationUrls(
 ): Promise<string[]> {
   if (platform === "chatgpt") return listChatGptConversationUrls(baseHref, fetchImpl);
   if (platform === "claude") return listClaudeConversationUrls(baseHref, fetchImpl);
+  if (platform === "gemini") return listGeminiConversationUrls(baseHref, { fetchImpl });
   return [];
 }
 
@@ -264,48 +266,52 @@ export async function collectConversationUrls(
   const domUrls = new Map<string, true>();
   scanDomLinks(platform, doc, baseHref, domUrls);
 
-  const containers = findScrollContainers(platform, doc, baseHref);
-  const deadline = Date.now() + (options.timeoutMs ?? SCAN_TIMEOUT_MS);
-  const maxRounds = options.maxScrollRounds ?? SCROLL_ROUNDS;
-  const scrollDelay = options.scrollDelayMs ?? SCROLL_DELAY_MS;
-
-  for (const container of containers) {
-    if (domUrls.size >= MAX_BULK_URLS) break;
-    const originalScrollTop = container.scrollTop;
-    let stagnant = 0;
-    try {
-      for (let round = 0; round < maxRounds; round += 1) {
-        if (Date.now() > deadline || domUrls.size >= MAX_BULK_URLS) break;
-        container.scrollTop = container.scrollHeight;
-        try {
-          container.dispatchEvent(new Event("scroll", { bubbles: true }));
-        } catch {
-          // Synthetic scroll events are best effort.
-        }
-        await sleep(scrollDelay);
-        const added = scanDomLinks(platform, doc, baseHref, domUrls);
-        if (added === 0) {
-          stagnant += 1;
-          if (stagnant >= 2) break;
-        } else {
-          stagnant = 0;
-        }
-      }
-    } finally {
-      try {
-        container.scrollTop = originalScrollTop;
-      } catch {
-        // Ignore detached containers.
-      }
-    }
-  }
-  scanDomLinks(platform, doc, baseHref, domUrls);
-
   let apiUrls: string[] = [];
   try {
     apiUrls = await listPlatformConversationUrls(platform, baseHref, options.fetchImpl);
   } catch {
     apiUrls = [];
+  }
+
+  // API listings are complete; only spend time scrolling lazy sidebars when no
+  // listing endpoint was usable.
+  if (apiUrls.length === 0) {
+    const containers = findScrollContainers(platform, doc, baseHref);
+    const deadline = Date.now() + (options.timeoutMs ?? SCAN_TIMEOUT_MS);
+    const maxRounds = options.maxScrollRounds ?? SCROLL_ROUNDS;
+    const scrollDelay = options.scrollDelayMs ?? SCROLL_DELAY_MS;
+
+    for (const container of containers) {
+      if (domUrls.size >= MAX_BULK_URLS) break;
+      const originalScrollTop = container.scrollTop;
+      let stagnant = 0;
+      try {
+        for (let round = 0; round < maxRounds; round += 1) {
+          if (Date.now() > deadline || domUrls.size >= MAX_BULK_URLS) break;
+          container.scrollTop = container.scrollHeight;
+          try {
+            container.dispatchEvent(new Event("scroll", { bubbles: true }));
+          } catch {
+            // Synthetic scroll events are best effort.
+          }
+          await sleep(scrollDelay);
+          const added = scanDomLinks(platform, doc, baseHref, domUrls);
+          if (added === 0) {
+            stagnant += 1;
+            if (stagnant >= 2) break;
+          } else {
+            stagnant = 0;
+          }
+        }
+      } finally {
+        try {
+          container.scrollTop = originalScrollTop;
+        } catch {
+          // Ignore detached containers.
+        }
+      }
+    }
+    scanDomLinks(platform, doc, baseHref, domUrls);
   }
 
   const merged = new Map<string, true>();

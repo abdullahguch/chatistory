@@ -501,6 +501,7 @@ impl SessionBuilder {
                 updated_at,
                 metadata,
                 messages,
+                replace_messages: false,
             },
             prepared_assets,
         ))

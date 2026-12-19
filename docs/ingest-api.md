@@ -43,7 +43,7 @@ Returns bridge status and vault counters. `vaultOpen` is `false` when no vault i
 ```json
 {
   "status": "ok",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "vaultOpen": true,
   "vaultId": "0192f3a4-...",
   "conversations": 12,
@@ -58,7 +58,12 @@ Returns bridge status and vault counters. `vaultOpen` is `false` when no vault i
 Accepts the canonical JSON payload from
 [`packages/shared/src/ingest-contract.ts`](../packages/shared/src/ingest-contract.ts).
 Ingestion is idempotent: conversations are keyed by `(platform, external_id)` and messages
-by `(conversation_id, external_message_id)`.
+by `(conversation_id, external_message_id)`. Set the optional top-level
+`replace_messages: true` when the payload is a complete authoritative snapshot of a
+conversation (for example a browser extension's full Gemini history fetch): stored messages
+not present in the payload are then pruned, stale parent links are cleared and detached
+assets stay stored. Omit it or set it to `false` for partial/streaming captures so existing
+messages are never removed.
 
 ```bash
 curl -X POST http://127.0.0.1:47821/v1/ingest \

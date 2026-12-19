@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{params, OptionalExtension, Transaction};
 use uuid::Uuid;
@@ -242,6 +242,37 @@ pub fn process_payload_in_transaction(
                 )?;
                 inserted_messages += 1;
             }
+        }
+    }
+
+    if payload.replace_messages {
+        // Authoritative re-capture (e.g. a complete browser history API
+        // snapshot): remove stale messages that are no longer part of the
+        // conversation, such as fragmented messages from older captures.
+        let payload_ids: HashSet<&str> = payload
+            .messages
+            .iter()
+            .map(|message| message.external_message_id.as_str())
+            .collect();
+        let stale_ids: Vec<String> = existing_messages
+            .iter()
+            .filter(|(external_id, _)| !payload_ids.contains(external_id.as_str()))
+            .map(|(_, message)| message.id.clone())
+            .collect();
+        for stale_id in &stale_ids {
+            transaction.execute(
+                "UPDATE messages SET parent_message_id = NULL
+                 WHERE conversation_id = ?1 AND parent_message_id = ?2",
+                params![conversation_id, stale_id],
+            )?;
+            transaction.execute(
+                "UPDATE assets SET message_id = NULL WHERE message_id = ?1",
+                params![stale_id],
+            )?;
+            transaction.execute(
+                "DELETE FROM messages WHERE id = ?1 AND conversation_id = ?2",
+                params![stale_id, conversation_id],
+            )?;
         }
     }
 

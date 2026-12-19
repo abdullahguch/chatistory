@@ -339,6 +339,7 @@ pub fn build_payload(
             updated_at,
             metadata,
             messages,
+            replace_messages: false,
         },
         prepared_assets,
     ))

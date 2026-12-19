@@ -268,6 +268,9 @@ pub struct IngestConversationPayload {
     pub updated_at: i64,
     #[serde(default)]
     pub metadata: serde_json::Map<String, serde_json::Value>,
+    /// Complete authoritative snapshot: prune stored messages not in `messages`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replace_messages: bool,
     pub messages: Vec<IngestMessage>,
 }
 
@@ -398,6 +401,7 @@ mod tests {
             created_at: 1,
             updated_at: 2,
             metadata: serde_json::Map::new(),
+            replace_messages: false,
             messages,
         }
     }

@@ -299,3 +299,65 @@ fn invalid_payloads_are_rejected_without_partial_writes() {
     assert_eq!(database.stats().unwrap().conversations, 0);
     assert_eq!(database.stats().unwrap().messages, 0);
 }
+
+#[test]
+fn replace_messages_prunes_stale_messages_and_keeps_search_index_in_sync() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let vault = Vault::create(directory.path().join("vault")).expect("create vault");
+    let database = vault.db();
+
+    let mut payload = common::branching_payload();
+    process_payload(database, &payload).expect("first ingest");
+    assert_eq!(database.stats().unwrap().messages, 5);
+
+    // A complete authoritative re-capture removes stale fragmented messages
+    // that are not part of the new snapshot.
+    payload.replace_messages = true;
+    payload.messages = vec![
+        common::message(
+            "u1",
+            None,
+            chatistory_lib::ingest::MessageRole::User,
+            "question",
+        ),
+        common::message(
+            "a2",
+            Some("u1"),
+            chatistory_lib::ingest::MessageRole::Assistant,
+            "refreshed answer",
+        ),
+    ];
+
+    let outcome = process_payload(database, &payload).expect("replace ingest");
+    assert!(!outcome.created_conversation);
+    assert_eq!(database.stats().unwrap().messages, 2);
+
+    let ids = external_to_internal(database);
+    assert_eq!(ids.len(), 2);
+    assert!(ids.contains_key("u1"));
+    assert!(ids.contains_key("a2"));
+    assert_eq!(
+        parents_by_external_id(database)["a2"].as_deref(),
+        Some("u1")
+    );
+
+    let fts_rows: i64 = database
+        .with_connection(|conn| {
+            Ok(conn.query_row("SELECT COUNT(*) FROM messages_fts", [], |row| row.get(0))?)
+        })
+        .unwrap();
+    assert_eq!(fts_rows, 2);
+
+    let dangling_parents: i64 = database
+        .with_connection(|conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(*) FROM messages
+                 WHERE parent_message_id IS NOT NULL
+                   AND parent_message_id NOT IN (SELECT id FROM messages)",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(dangling_parents, 0);
+}

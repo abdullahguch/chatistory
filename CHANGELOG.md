@@ -4,6 +4,35 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.3] - 2026-12-19
+
+### Added
+
+- **One-click Gemini full history sync:** the extension lists every Gemini
+  conversation through the `MaZiqc` RPC and fetches each complete conversation
+  tree through the `hNvQHb` history API using the open tab's session, without
+  opening background tabs. The popup button is now **Sync all conversations**.
+- **`replace_messages` authoritative re-capture:** the shared contract and Rust
+  ingest pipeline accept a top-level `replace_messages` boolean. When true, the
+  backend prunes stored messages missing from the new snapshot, detaches stale
+  parent links/assets and keeps FTS5 search triggers consistent. Complete Gemini
+  history captures use it to clean up older fragmented captures.
+- Gemini captures keep regeneration branches as sibling messages under the
+  same user prompt, preserve user attachments and generated images, and use the
+  full-size `lh3` image URL when no size suffix is present.
+- Gemini URLs with an account prefix (`/u/<n>/app/<id>`) are recognized for link
+  discovery and conversation IDs.
+
+### Fixed
+
+- Gemini capture no longer emits many spurious Assistant messages: streamed
+  `StreamGenerate` frames are merged cumulatively per reply candidate instead of
+  being stored as separate partial turns, and `hNvQHb` history turns are parsed
+  structurally (prompt, candidates, selected branch, timestamps, model).
+- Gemini RPC requests now send the session token, build label and `f.sid`,
+  monotonic `_reqid` values (incremented by `100000`), XSRF headers and the
+  required extension headers, with one retry on empty/throttled responses.
+
 ## [0.2.2] - 2026-12-19
 
 ### Added
