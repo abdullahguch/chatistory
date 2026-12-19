@@ -115,7 +115,41 @@ capture time.
   whether a vault is open.
 - **Capture conversation** asks the active tab's content script to run the DOM
   fallback.
+- **Capture all in this tab** starts a bulk capture of every conversation linked
+  from the active platform tab's history sidebar (see below).
 - **Last capture** shows the most recent result and survives popup close.
+
+## Bulk capture
+
+Opening every conversation one by one is slow once a history has dozens or
+hundreds of chats. With a supported platform tab open:
+
+1. Open the history sidebar (or the full chat list) and make sure the
+   conversations you want are listed.
+2. Open the extension popup and press **Capture all in this tab**.
+3. The content script scans the tab's conversation links, scrolls lazy-loaded
+   history containers to reveal more entries, and merges platform listings when
+   available (ChatGPT and Claude list APIs). It then hands the URL list to the
+   service worker and shows a progress card with **Cancel bulk capture**.
+4. The service worker visits each URL sequentially in an inactive background
+   tab. It waits for the page to load, lets the network hook ingest the
+   conversation, and closes the tab again. If no network payload was recognized,
+   it falls back to the adapter's DOM capture. Conversations are ingested
+   through the same loopback bridge and are idempotent, so re-running a batch is
+   safe.
+
+Notes:
+
+- The tab you started from stays open; background tabs briefly open and close
+  in the window. Progress is stored in `chrome.storage.local`, so closing and
+  reopening the popup shows the latest batch status.
+- Depending on the provider, the sidebar may only load recent chats. For a
+  complete archive use the desktop app's **Local sources → Bulk import archive**
+  (ChatGPT/Claude `conversations.json`, Google Takeout `MyActivity.json` for
+  Gemini).
+- If the popup reports that no conversation links were found, expand the
+  history sidebar, let it finish loading, reload the tab after installing or
+  reloading the extension, and try again.
 
 ## Assets
 
@@ -130,8 +164,9 @@ asset references so the vault keeps the association.
 
 - `host_permissions` is limited to `http://127.0.0.1/*`; no remote origin is
   requested.
-- Content scripts only run on the five supported AI platforms listed in
-  `manifest.json`.
+- Content scripts only run on the supported AI platforms listed in
+  `manifest.json`. Bulk capture links are validated against the platform's own
+  origin and path pattern before any background tab is opened.
 - Captured payloads and the bearer token stay in `chrome.storage.local` on the
   local browser profile; payloads are sent only to the loopback ingest bridge.
 - Nothing is uploaded to any cloud service or telemetry endpoint.

@@ -15,4 +15,14 @@ export { piAdapter } from "../src/content/adapters/pi";
 export { characterAiAdapter } from "../src/content/adapters/character_ai";
 export { youComAdapter } from "../src/content/adapters/you_com";
 export { decodeBatchexecute } from "../src/content/adapters/gemini";
-export { platformFromUrl, SUPPORTED_PLATFORMS } from "../src/shared";
+export {
+  conversationUrlFromHref,
+  platformFromUrl,
+  SUPPORTED_PLATFORMS,
+} from "../src/shared";
+export {
+  collectConversationUrls,
+  listChatGptConversationUrls,
+  listClaudeConversationUrls,
+  MAX_BULK_URLS,
+} from "../src/content/bulk";

@@ -43,7 +43,7 @@ Returns bridge status and vault counters. `vaultOpen` is `false` when no vault i
 ```json
 {
   "status": "ok",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "vaultOpen": true,
   "vaultId": "0192f3a4-...",
   "conversations": 12,

@@ -7,6 +7,7 @@
  * the last capture result for the popup.
  */
 import type { IngestConversationPayload } from "@chatistory/shared";
+import { installBulkCapture } from "./background-bulk";
 import {
   isSupportedPlatform,
   loadSettings,
@@ -425,3 +426,5 @@ chrome.runtime.onMessage.addListener(
     return false;
   },
 );
+
+installBulkCapture();

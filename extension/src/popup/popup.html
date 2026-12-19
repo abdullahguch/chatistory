@@ -269,6 +269,20 @@
         font-size: 9.5px;
         color: #6f7da3;
       }
+      .progress {
+        margin-top: 8px;
+        height: 6px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.08);
+        overflow: hidden;
+      }
+      .progress-bar {
+        height: 100%;
+        width: 0%;
+        border-radius: 999px;
+        background: #f0b35a;
+        transition: width 0.25s ease;
+      }
       .message {
         margin-top: 10px;
         min-height: 16px;
@@ -336,6 +350,20 @@
         <h2>Capture current page</h2>
         <p id="capture-hint" class="hint">Checking the active tab…</p>
         <button id="capture" class="primary wide" type="button">Capture conversation</button>
+        <button id="capture-all" class="secondary wide" type="button">
+          Capture all in this tab
+        </button>
+      </section>
+
+      <section id="bulk-card" class="card" hidden>
+        <h2>Bulk capture</h2>
+        <p id="bulk-line" class="hint"></p>
+        <div class="progress"><div id="bulk-bar" class="progress-bar"></div></div>
+        <p id="bulk-detail" class="hint"></p>
+        <p id="bulk-failures" class="hint"></p>
+        <button id="bulk-cancel" class="secondary wide" type="button">
+          Cancel bulk capture
+        </button>
       </section>
 
       <section class="card">

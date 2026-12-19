@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-19
+
+### Added
+
+- **Bulk capture in the browser extension:** the popup's **Capture all in this
+  tab** button collects conversations from the active platform tab's history
+  sidebar (auto-scrolling lazy-loaded lists, plus the ChatGPT/Claude list APIs)
+  and captures them one by one in inactive background tabs with live progress
+  and cancel support. Captures are idempotent, so re-running is safe.
+- Background tabs that already ingested a conversation through the page-world
+  network hook skip the DOM fallback, avoiding duplicate synthetic message IDs.
+
 ## [0.2.1] - 2026-12-19
 
 - macOS releases are now Developer ID signed and notarized when the

@@ -1,6 +1,6 @@
 [package]
 name = "chatistory"
-version = "0.2.1"
+version = "0.2.2"
 description = "Local-first, privacy-preserving AI conversation vault"
 authors = ["Chatistory"]
 edition = "2021"

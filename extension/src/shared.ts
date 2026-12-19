@@ -1,7 +1,7 @@
 import type { Platform } from "@chatistory/shared";
 
 export const DEFAULT_PORT = 47821;
-export const EXTENSION_VERSION = "0.2.1";
+export const EXTENSION_VERSION = "0.2.2";
 
 export const SUPPORTED_PLATFORMS = [
   "chatgpt",
@@ -46,12 +46,35 @@ export interface IngestDetails {
 export interface IngestResult {
   ok: boolean;
   duplicate?: boolean;
+  /** True when the page-world network hook already forwarded this conversation. */
+  viaNetwork?: boolean;
   status?: number;
   error?: string;
   details?: IngestDetails;
   conversationTitle?: string;
   platform?: string;
   messages?: number;
+}
+
+export interface BulkStartResponse {
+  ok: boolean;
+  total?: number;
+  error?: string;
+}
+
+export interface BulkJobStatus {
+  state: "running" | "done" | "cancelled" | "error";
+  platform?: ExtensionPlatform;
+  total: number;
+  processed: number;
+  captured: number;
+  skipped: number;
+  failed: number;
+  currentUrl?: string;
+  startedAt?: number;
+  finishedAt?: number;
+  error?: string;
+  failures?: string[];
 }
 
 export interface LastStatus {
@@ -135,6 +158,105 @@ export function platformFromUrl(rawUrl: string | undefined | null): ExtensionPla
     return "grok";
   }
   return null;
+}
+
+const RESERVED_CONVERSATION_IDS = new Set([
+  "new",
+  "chat",
+  "chats",
+  "search",
+  "settings",
+  "history",
+  "explore",
+  "account",
+  "login",
+  "signup",
+  "pricing",
+  "download",
+  "downloads",
+  "apps",
+  "library",
+  "profile",
+  "home",
+  "about",
+  "share",
+  "undefined",
+  "null",
+  "grok",
+]);
+
+/** Path patterns that identify a conversation URL per web platform. */
+export const CONVERSATION_LINK_PATTERNS: Record<ExtensionPlatform, RegExp> = {
+  chatgpt: /^\/c\/([^/?#]+)\/?$/,
+  claude: /^\/chat\/([^/?#]+)\/?$/,
+  gemini: /^\/app\/([^/?#]+)\/?$/,
+  grok: /^\/(?:c|chat|conversations?)\/([^/?#]+)\/?$/,
+  deepseek: /^\/a\/chat\/s\/([^/?#]+)\/?$/,
+  mistral: /^\/chat\/([^/?#]+)\/?$/,
+  qwen: /^\/(?:c|chat)\/([^/?#]+)\/?$/,
+  kimi: /^\/(?:chat|kimi)\/([^/?#]+)\/?$/,
+  zai: /^\/(?:c|chat)\/([^/?#]+)\/?$/,
+  poe: /^\/(?:chat|chats)\/([^/?#]+)\/?$/,
+  meta_ai: /^\/(?:c|chat|prompt)\/([^/?#]+)\/?$/i,
+  copilot: /^\/(?:chats|chat|conversations)\/([^/?#]+)\/?$/,
+  perplexity: /^\/(?:search|thread)\/([^/?#]+)\/?$/,
+  pi: /^\/(?:talk|chat|conversation)\/([^/?#]+)\/?$/,
+  character_ai: /^\/chat\/([^/?#]+)\/?$/,
+  you_com: /^\/chat\/([^/?#]+)\/?$/,
+};
+
+function isConversationId(value: string): boolean {
+  if (value.length < 4 || value.length > 160) return false;
+  if (!/^[A-Za-z0-9_-]+$/.test(value)) return false;
+  return !RESERVED_CONVERSATION_IDS.has(value.toLowerCase());
+}
+
+/**
+ * Normalize a link found on a platform page into a canonical conversation URL,
+ * or return null when the link is not a conversation on the same origin.
+ */
+export function conversationUrlFromHref(
+  platform: ExtensionPlatform,
+  rawHref: string | null | undefined,
+  baseHref: string,
+): string | null {
+  if (!rawHref) return null;
+  let base: URL;
+  let url: URL;
+  try {
+    base = new URL(baseHref);
+    url = new URL(rawHref, base);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  if (url.hostname !== base.hostname) return null;
+
+  // X's Grok keeps conversations in a query parameter instead of a path.
+  if (
+    platform === "grok" &&
+    (url.hostname === "x.com" || url.hostname === "twitter.com")
+  ) {
+    const id = url.searchParams.get("conversation") ?? "";
+    if (!isConversationId(id)) return null;
+    return `${url.origin}/i/grok?conversation=${encodeURIComponent(id)}`;
+  }
+
+  const pattern = CONVERSATION_LINK_PATTERNS[platform];
+  if (!pattern) return null;
+  const match = pattern.exec(url.pathname);
+  if (!match) return null;
+  const id = match[1] ?? "";
+  if (!isConversationId(id)) return null;
+  const path = url.pathname.replace(/\/+$/, "");
+  return `${url.origin}${path}`;
+}
+
+export function isWebPlatform(value: unknown): value is ExtensionPlatform {
+  return (
+    typeof value === "string" &&
+    (SUPPORTED_PLATFORMS as readonly string[]).includes(value)
+  );
 }
 
 export function isSupportedPlatform(value: unknown): value is Platform {

@@ -1,7 +1,8 @@
 import type { Adapter } from "./adapters/types";
 import { PAGE_MESSAGE_SOURCE } from "./adapters/types";
 import { sendIngestDetailed } from "./bridge";
-import type { IngestResult } from "../shared";
+import { startBulkCapture, stopBulkKeepalive } from "./bulk";
+import type { BulkStartResponse, IngestResult } from "../shared";
 
 const MAX_BODY_CHARS = 8_000_000;
 
@@ -37,12 +38,28 @@ function isNetworkMessage(value: unknown): value is NetworkMessage & {
   );
 }
 
+type CaptureResponse = IngestResult | BulkStartResponse;
+
 /**
  * Installed in the isolated content-script world. Receives raw network
  * responses posted by the page-world hook, normalizes them with the isolated
  * adapter and forwards canonical payloads to the background worker.
  */
 export function installContentRelay(adapter: Adapter): void {
+  // Tracks whether this page load already handed a conversation to the local
+  // bridge through the network hook, so bulk capture does not add a duplicate
+  // DOM copy with synthetic message ids afterwards.
+  let networkCaptureSeen = false;
+  let networkCaptureOk = false;
+  let pendingNetworkIngests = 0;
+
+  const waitForNetworkIngest = async (timeoutMs = 1500): Promise<void> => {
+    const deadline = Date.now() + timeoutMs;
+    while (pendingNetworkIngests > 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  };
+
   window.addEventListener("message", (event: MessageEvent<unknown>) => {
     if (event.source !== window) return;
     const data = event.data;
@@ -65,8 +82,17 @@ export function installContentRelay(adapter: Adapter): void {
       const requestBody =
         typeof data.requestBody === "string" ? data.requestBody : null;
       const payloads = adapter.parseNetwork(url, data.body, contentType, requestBody);
+      if (payloads.length > 0) networkCaptureSeen = true;
       for (const payload of payloads) {
-        void sendIngestDetailed(payload).catch(() => undefined);
+        pendingNetworkIngests += 1;
+        void sendIngestDetailed(payload)
+          .then((result) => {
+            if (result.ok) networkCaptureOk = true;
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            pendingNetworkIngests -= 1;
+          });
       }
     } catch {
       // Malformed payloads or provider changes must never break the page.
@@ -77,15 +103,54 @@ export function installContentRelay(adapter: Adapter): void {
     (
       message: unknown,
       _sender: chrome.runtime.MessageSender,
-      sendResponse: (response: IngestResult) => void,
+      sendResponse: (response: CaptureResponse) => void,
     ) => {
       if (!message || typeof message !== "object") return false;
-      const type = (message as { type?: unknown }).type;
+      const record = message as { type?: unknown; skipIfNetworkCaptured?: unknown };
+      const type = record.type;
       if (type === "chatistory:ping") {
         sendResponse({ ok: true, platform: adapter.platform, messages: 0 });
         return false;
       }
+      if (type === "chatistory:bulk-done") {
+        stopBulkKeepalive();
+        return false;
+      }
+      if (type === "chatistory:bulk-capture") {
+        startBulkCapture(adapter, document, window.location)
+          .then(sendResponse)
+          .catch((error: unknown) => {
+            stopBulkKeepalive();
+            sendResponse({
+              ok: false,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
+        return true;
+      }
       if (type === "chatistory:capture") {
+        if (record.skipIfNetworkCaptured === true && networkCaptureSeen) {
+          void waitForNetworkIngest().then(() => {
+            if (networkCaptureOk) {
+              sendResponse({
+                ok: true,
+                viaNetwork: true,
+                platform: adapter.platform,
+                messages: 0,
+              });
+              return;
+            }
+            captureFromCurrentPage(adapter)
+              .then(sendResponse)
+              .catch((error: unknown) => {
+                sendResponse({
+                  ok: false,
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              });
+          });
+          return true;
+        }
         captureFromCurrentPage(adapter)
           .then(sendResponse)
           .catch((error: unknown) => {

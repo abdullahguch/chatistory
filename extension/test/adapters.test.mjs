@@ -1304,6 +1304,190 @@ test("platformFromUrl maps every supported web host", () => {
   }
 });
 
+test("conversationUrlFromHref normalizes history links per platform", () => {
+  assert.equal(
+    adapters.conversationUrlFromHref(
+      "gemini",
+      "/app/c_abc123def",
+      "https://gemini.google.com/app",
+    ),
+    "https://gemini.google.com/app/c_abc123def",
+  );
+  assert.equal(
+    adapters.conversationUrlFromHref(
+      "chatgpt",
+      "/c/11111111-2222-3333-4444-555555555555?model=gpt-4o",
+      "https://chatgpt.com/",
+    ),
+    "https://chatgpt.com/c/11111111-2222-3333-4444-555555555555",
+  );
+  assert.equal(
+    adapters.conversationUrlFromHref("claude", "/chat/abc-def-123", "https://claude.ai/"),
+    "https://claude.ai/chat/abc-def-123",
+  );
+  assert.equal(
+    adapters.conversationUrlFromHref(
+      "grok",
+      "/i/grok?conversation=123456789",
+      "https://x.com/i/grok",
+    ),
+    "https://x.com/i/grok?conversation=123456789",
+  );
+  assert.equal(
+    adapters.conversationUrlFromHref("deepseek", "/a/chat/s/abc-1234", "https://chat.deepseek.com/"),
+    "https://chat.deepseek.com/a/chat/s/abc-1234",
+  );
+  assert.equal(
+    adapters.conversationUrlFromHref("claude", "/chat/new", "https://claude.ai/"),
+    null,
+  );
+  assert.equal(
+    adapters.conversationUrlFromHref("chatgpt", "/c/settings", "https://chatgpt.com/"),
+    null,
+  );
+  assert.equal(
+    adapters.conversationUrlFromHref(
+      "chatgpt",
+      "https://evil.example/c/11111111-2222",
+      "https://chatgpt.com/",
+    ),
+    null,
+  );
+  assert.equal(
+    adapters.conversationUrlFromHref("gemini", "javascript:void(0)", "https://gemini.google.com/app"),
+    null,
+  );
+});
+
+test("listChatGptConversationUrls pages through the backend conversation list", async () => {
+  const calls = [];
+  const mockFetch = async (url, init) => {
+    calls.push({ url, init });
+    if (url.endsWith("/api/auth/session")) {
+      return { ok: true, json: async () => ({ accessToken: "secret-token" }) };
+    }
+    if (url.includes("/backend-api/conversations?")) {
+      return {
+        ok: true,
+        json: async () => ({
+          total: 2,
+          items: [{ id: "11111111-aaaa-bbbb-cccc-111111111111" }, { id: "22222222-aaaa-bbbb-cccc-222222222222" }],
+        }),
+      };
+    }
+    return { ok: false, json: async () => null };
+  };
+  const urls = await adapters.listChatGptConversationUrls("https://chatgpt.com/", mockFetch);
+  assert.deepEqual(urls, [
+    "https://chatgpt.com/c/11111111-aaaa-bbbb-cccc-111111111111",
+    "https://chatgpt.com/c/22222222-aaaa-bbbb-cccc-222222222222",
+  ]);
+  assert.equal(calls[1].init.headers.authorization, "Bearer secret-token");
+  assert.match(calls[1].url, /offset=0&limit=100/);
+});
+
+test("listChatGptConversationUrls returns [] when the session is unavailable", async () => {
+  const urls = await adapters.listChatGptConversationUrls("https://chatgpt.com/", async () => ({
+    ok: false,
+    json: async () => null,
+  }));
+  assert.deepEqual(urls, []);
+});
+
+test("listClaudeConversationUrls enumerates organization conversations", async () => {
+  const calls = [];
+  const mockFetch = async (url) => {
+    calls.push(url);
+    if (url.endsWith("/api/organizations")) {
+      return { ok: true, json: async () => [{ uuid: "org-1" }] };
+    }
+    if (url.includes("/api/organizations/org-1/chat_conversations")) {
+      if (url.includes("offset=0")) {
+        return { ok: true, json: async () => [{ uuid: "conv-aaaa" }, { uuid: "conv-bbbb" }] };
+      }
+      return { ok: true, json: async () => [] };
+    }
+    return { ok: false, json: async () => null };
+  };
+  const urls = await adapters.listClaudeConversationUrls("https://claude.ai/", mockFetch);
+  assert.deepEqual(urls, [
+    "https://claude.ai/chat/conv-aaaa",
+    "https://claude.ai/chat/conv-bbbb",
+  ]);
+  assert.ok(calls.some((url) => url.includes("offset=2")));
+});
+
+function fakeDocument(hrefs) {
+  const anchors = hrefs.map((href) => ({
+    getAttribute: (name) => (name === "href" ? href : null),
+    parentElement: null,
+  }));
+  return {
+    defaultView: null,
+    body: null,
+    documentElement: null,
+    querySelectorAll: (selector) => (selector === "a[href]" ? anchors : []),
+  };
+}
+
+test("collectConversationUrls scans sidebar links, dedupes and skips non-conversations", async () => {
+  const doc = fakeDocument([
+    "/app/c_abc123def",
+    "/app/c_def456ghi",
+    "/app/settings",
+    "https://evil.example/app/c_hij789xyz",
+    "/app/c_abc123def",
+    "javascript:void(0)",
+  ]);
+  const urls = await adapters.collectConversationUrls(
+    "gemini",
+    doc,
+    "https://gemini.google.com/app",
+    {
+      fetchImpl: async () => {
+        throw new Error("gemini discovery must stay DOM-based");
+      },
+    },
+  );
+  assert.deepEqual(urls, [
+    "https://gemini.google.com/app/c_abc123def",
+    "https://gemini.google.com/app/c_def456ghi",
+  ]);
+});
+
+test("collectConversationUrls merges API listing with DOM sidebar links", async () => {
+  const doc = fakeDocument([
+    "/c/22222222-aaaa-bbbb-cccc-222222222222",
+    "/c/33333333-aaaa-bbbb-cccc-333333333333",
+  ]);
+  const mockFetch = async (url) => {
+    if (url.endsWith("/api/auth/session")) {
+      return { ok: true, json: async () => ({ accessToken: "token" }) };
+    }
+    if (url.includes("/backend-api/conversations?")) {
+      return {
+        ok: true,
+        json: async () => ({
+          total: 2,
+          items: [{ id: "11111111-aaaa-bbbb-cccc-111111111111" }, { id: "22222222-aaaa-bbbb-cccc-222222222222" }],
+        }),
+      };
+    }
+    return { ok: false, json: async () => null };
+  };
+  const urls = await adapters.collectConversationUrls(
+    "chatgpt",
+    doc,
+    "https://chatgpt.com/",
+    { fetchImpl: mockFetch },
+  );
+  assert.deepEqual(urls, [
+    "https://chatgpt.com/c/11111111-aaaa-bbbb-cccc-111111111111",
+    "https://chatgpt.com/c/22222222-aaaa-bbbb-cccc-222222222222",
+    "https://chatgpt.com/c/33333333-aaaa-bbbb-cccc-333333333333",
+  ]);
+});
+
 test("all adapters ignore unrelated URLs", () => {
   const url = new URL("https://example.com/api/whatever");
   assert.equal(adapters.chatgptAdapter.matchesNetwork(url, "GET"), false);
