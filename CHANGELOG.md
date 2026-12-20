@@ -4,6 +4,48 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.4] - 2026-12-20
+
+### Added
+
+- **Live Cursor watcher:** watches `state.vscdb` across `globalStorage/` and
+  `workspaceStorage/*/` with `fullConversationHeadersOnly` ordering, ISO
+  timestamps, object `thinking`, `toolFormerData` and `richText` extraction.
+- **OpenCode v1.2+ SQLite support:** watches and ingests `opencode.db`
+  alongside legacy `storage/{session,message,part}/*.json` stores.
+- **Authenticated browser media upload:** extension fetches provider-protected
+  media (including ChatGPT `file-service://` / `sediment://`) in page context
+  and uploads bytes directly to `POST /v1/ingest/asset`.
+- **SQLite schema migration v2:** rowid-keyed FTS5 triggers, asset lookup
+  indexes (`idx_assets_conv_sha256`, `idx_assets_message`), and private-use
+  snippet highlight markers (`\u{E000}` / `\u{E001}`).
+- **Desktop reader polish:** `"chatistory:vault-updated"` live refresh, silent
+  last-vault auto-open, branch-aware search highlight selection, conversation
+  pagination (`Load more`), GFM Markdown table rendering and `frame-src blob:`
+  CSP support for PDF previews.
+
+### Fixed
+
+- Non-destructive ingest updates preserve richer existing conversation/message
+  fields and guard against cross-payload parent cycles; identical media bytes
+  now attach cleanly to multiple messages and branches.
+- Hardened HTTP bridge media downloader with manual redirect validation, SSRF
+  IP range blocking, retries and concurrency limits; commits text before remote
+  downloads.
+- Fixed browser extension network hooks (`Request`/`FormData`/`Blob`/
+  `ArrayBuffer` bodies, `EventSource`, `WebSocket`, aborted stream flush) and
+  improved all tier-1 and long-tail web adapters (ChatGPT, Claude, Gemini,
+  Grok, DeepSeek, Mistral, Perplexity, Copilot, Character.AI, Meta AI, Poe,
+  Kimi, Pi, Z.ai, You.com, Qwen).
+- Fixed Codex primary/fallback dedup collision, Aider turn role markers,
+  `ReadOnlyDb::open_copy` WAL recovery, Gemini Takeout HTML/attachments,
+  ChatGPT/Claude ZIP exports, LM Studio sibling branching, Open WebUI
+  plain-string content, Cherry Studio v1/v2 imports and streaming/ZIP-bomb-safe
+  `.aivault` export & deterministic merge.
+- Fixed underscore italicization of `snake_case_identifiers` and preserved
+  already-loaded conversations on transient refresh errors.
+- Resolved `rustfmt` and `clippy --all-targets -- -D warnings` CI checks.
+
 ## [0.2.3] - 2026-12-19
 
 ### Added
