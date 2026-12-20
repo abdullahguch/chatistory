@@ -213,15 +213,15 @@ fn read_disk_kv(
             let Some(Value::Object(mut object)) = sql_json(value) else {
                 continue;
             };
-            let mut rest_parts = key.strip_prefix("bubbleId:").and_then(|r| r.split_once(':'));
-            let composer_id = rest_parts
-                .map(|(cid, _)| cid.to_string())
-                .or_else(|| {
-                    object
-                        .get("composerId")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                });
+            let mut rest_parts = key
+                .strip_prefix("bubbleId:")
+                .and_then(|r| r.split_once(':'));
+            let composer_id = rest_parts.map(|(cid, _)| cid.to_string()).or_else(|| {
+                object
+                    .get("composerId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            });
             let bubble_id = rest_parts
                 .take()
                 .map(|(_, bid)| bid.to_string())

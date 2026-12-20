@@ -178,14 +178,16 @@ pub fn build_thread(
                         if p.is_file() {
                             p.to_path_buf()
                         } else {
-                            directory.join("files").join(p.file_name().unwrap_or_default())
+                            directory
+                                .join("files")
+                                .join(p.file_name().unwrap_or_default())
                         }
                     };
                     if candidate.is_file() {
                         let kind = att_obj
                             .get("type")
                             .and_then(Value::as_str)
-                            .map(|t| crate::ingest::AssetType::from_mime(t))
+                            .map(crate::ingest::AssetType::from_mime)
                             .unwrap_or(crate::ingest::AssetType::Document);
                         if let Some((asset, prep)) =
                             crate::watchers::common::local_file_asset(&candidate, kind)

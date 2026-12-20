@@ -295,19 +295,9 @@ fn build_conversation(group: TurnGroup) -> Option<ParsedConversation> {
         // When a turn has a user prompt, attach uploaded files/images to the
         // user message instead of attributing them to the assistant reply.
         let (user_assets, user_prepared, assistant_assets, assistant_prepared) = if has_prompt {
-            (
-                response.assets,
-                response.prepared,
-                Vec::new(),
-                Vec::new(),
-            )
+            (response.assets, response.prepared, Vec::new(), Vec::new())
         } else {
-            (
-                Vec::new(),
-                Vec::new(),
-                response.assets,
-                response.prepared,
-            )
+            (Vec::new(), Vec::new(), response.assets, response.prepared)
         };
 
         if has_prompt {

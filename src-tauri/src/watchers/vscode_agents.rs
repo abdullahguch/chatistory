@@ -237,7 +237,6 @@ pub fn build_task_with_platform(
     dir: &Path,
     platform: Platform,
 ) -> Result<Option<(IngestConversationPayload, Vec<PreparedAsset>)>> {
-
     let task_id = dir
         .file_name()
         .and_then(|name| name.to_str())
@@ -577,7 +576,8 @@ fn render_blocks(content: Option<&Value>, message_id: &str) -> RenderedBlocks {
                             for item in items {
                                 if let Some(obj) = item.as_object() {
                                     if obj.get("type").and_then(Value::as_str) == Some("image") {
-                                        if let Some((asset, prep)) = image_asset(obj, assets.len()) {
+                                        if let Some((asset, prep)) = image_asset(obj, assets.len())
+                                        {
                                             let idx = assets.len();
                                             assets.push(asset);
                                             if let Some(prep) = prep {

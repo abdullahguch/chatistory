@@ -402,8 +402,8 @@ fn render_steps(home: Option<&Path>, steps: Option<&Value>) -> RenderedContent {
                             } else {
                                 AssetType::Document
                             };
-                            if let Some((asset, prep)) =
-                                image_path(home, identifier).and_then(|p| local_file_asset(&p, kind))
+                            if let Some((asset, prep)) = image_path(home, identifier)
+                                .and_then(|p| local_file_asset(&p, kind))
                             {
                                 rendered.push_asset(asset, prep);
                             }

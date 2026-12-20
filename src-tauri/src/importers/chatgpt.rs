@@ -65,7 +65,12 @@ pub fn import(path: &Path, vault: &Vault) -> Result<ImportReport> {
 
         for (index, conversation) in conversations.iter().enumerate() {
             report.conversations_seen += 1;
-            let outcome = build_payload(conversation, &export_root, &conversations_file, &media_index);
+            let outcome = build_payload(
+                conversation,
+                &export_root,
+                &conversations_file,
+                &media_index,
+            );
             match outcome {
                 Ok(Some((payload, prepared))) => {
                     if let Err(error) = ingest_payload(vault, &payload, &prepared, &mut report) {
@@ -96,8 +101,9 @@ pub fn import(path: &Path, vault: &Vault) -> Result<ImportReport> {
 
 fn extract_zip_to_temp(zip_path: &Path) -> Result<tempfile::TempDir> {
     let file = fs::File::open(zip_path).map_err(|error| ChatistoryError::io(zip_path, error))?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|error| ChatistoryError::InvalidPayload(format!("invalid zip archive: {error}")))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|error| {
+        ChatistoryError::InvalidPayload(format!("invalid zip archive: {error}"))
+    })?;
     let dir = tempfile::Builder::new()
         .prefix("chatistory-chatgpt-")
         .tempdir()
@@ -105,10 +111,10 @@ fn extract_zip_to_temp(zip_path: &Path) -> Result<tempfile::TempDir> {
     let mut total_bytes: u64 = 0;
     const MAX_EXTRACT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
     for index in 0..archive.len() {
-        let mut entry = archive
-            .by_index(index)
-            .map_err(|error| ChatistoryError::InvalidPayload(format!("zip entry error: {error}")))?;
-        let Some(rel) = entry.enclosed_name().map(PathBuf::from) else {
+        let mut entry = archive.by_index(index).map_err(|error| {
+            ChatistoryError::InvalidPayload(format!("zip entry error: {error}"))
+        })?;
+        let Some(rel) = entry.enclosed_name() else {
             continue;
         };
         let target = dir.path().join(rel);
@@ -119,8 +125,10 @@ fn extract_zip_to_temp(zip_path: &Path) -> Result<tempfile::TempDir> {
         if let Some(parent) = target.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let mut out = fs::File::create(&target).map_err(|error| ChatistoryError::io(&target, error))?;
-        let copied = io::copy(&mut entry, &mut out).map_err(|error| ChatistoryError::io(&target, error))?;
+        let mut out =
+            fs::File::create(&target).map_err(|error| ChatistoryError::io(&target, error))?;
+        let copied =
+            io::copy(&mut entry, &mut out).map_err(|error| ChatistoryError::io(&target, error))?;
         total_bytes = total_bytes.saturating_add(copied);
         if total_bytes > MAX_EXTRACT_BYTES {
             return Err(ChatistoryError::InvalidPayload(
@@ -142,9 +150,10 @@ fn index_export_media(root: &Path) -> Vec<PathBuf> {
         .filter(|entry| entry.file_type().is_file())
         .map(|entry| entry.path().to_path_buf())
         .filter(|path| {
-            path.extension()
+            !path
+                .extension()
                 .and_then(|e| e.to_str())
-                .is_none_or(|e| !e.eq_ignore_ascii_case("json"))
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
         })
         .collect()
 }
@@ -541,7 +550,11 @@ fn render_content(content: &Map<String, Value>) -> (String, Option<String>, Vec<
                         traces.push(text.trim().to_string());
                     }
                 } else if let Some(obj) = item.as_object() {
-                    let summary = obj.get("summary").and_then(Value::as_str).unwrap_or("").trim();
+                    let summary = obj
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
                     let body = obj
                         .get("content")
                         .or_else(|| obj.get("text"))
@@ -606,12 +619,17 @@ fn render_content(content: &Map<String, Value>) -> (String, Option<String>, Vec<
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 if part_type == "real_time_user_audio_video_asset_pointer" {
-                    if let Some(audio) = object.get("audio_asset_pointer").and_then(Value::as_object) {
+                    if let Some(audio) =
+                        object.get("audio_asset_pointer").and_then(Value::as_object)
+                    {
                         if let Some(asset) = asset_from_part(audio, "audio_asset_pointer") {
                             assets.push(asset);
                         }
                     }
-                    if let Some(frames) = object.get("frames_asset_pointers").and_then(Value::as_array) {
+                    if let Some(frames) = object
+                        .get("frames_asset_pointers")
+                        .and_then(Value::as_array)
+                    {
                         for frame in frames {
                             if let Some(obj) = frame.as_object() {
                                 if let Some(asset) = asset_from_part(obj, "image_asset_pointer") {
@@ -620,7 +638,10 @@ fn render_content(content: &Map<String, Value>) -> (String, Option<String>, Vec<
                             }
                         }
                     }
-                    if let Some(video) = object.get("video_container_asset_pointer").and_then(Value::as_object) {
+                    if let Some(video) = object
+                        .get("video_container_asset_pointer")
+                        .and_then(Value::as_object)
+                    {
                         if let Some(asset) = asset_from_part(video, "video_asset_pointer") {
                             assets.push(asset);
                         }

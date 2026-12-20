@@ -775,10 +775,26 @@ fn ingest_sqlite_db(vault: &Vault, root: &Path, db_path: &Path) -> Result<(u64, 
     };
 
     // Load sessions.
-    let s_title_col = if s_cols.contains("title") { "title" } else { "''" };
-    let s_dir_col = if s_cols.contains("directory") { "directory" } else { "NULL" };
-    let s_created_col = if s_cols.contains("time_created") { "time_created" } else { "0" };
-    let s_updated_col = if s_cols.contains("time_updated") { "time_updated" } else { "0" };
+    let s_title_col = if s_cols.contains("title") {
+        "title"
+    } else {
+        "''"
+    };
+    let s_dir_col = if s_cols.contains("directory") {
+        "directory"
+    } else {
+        "NULL"
+    };
+    let s_created_col = if s_cols.contains("time_created") {
+        "time_created"
+    } else {
+        "0"
+    };
+    let s_updated_col = if s_cols.contains("time_updated") {
+        "time_updated"
+    } else {
+        "0"
+    };
     let session_sql = format!(
         "SELECT id, {s_title_col}, {s_dir_col}, {s_created_col}, {s_updated_col} FROM session"
     );
@@ -831,15 +847,18 @@ fn ingest_sqlite_db(vault: &Vault, root: &Path, db_path: &Path) -> Result<(u64, 
     // Load messages grouped by session_id.
     let mut msgs_by_session: HashMap<String, Vec<(String, i64, Value)>> = HashMap::new();
     if m_cols.contains("session_id") && m_cols.contains("data") {
-        let m_created_col = if m_cols.contains("time_created") { "time_created" } else { "0" };
+        let m_created_col = if m_cols.contains("time_created") {
+            "time_created"
+        } else {
+            "0"
+        };
         let order_col = if m_cols.contains("time_created") {
             "ORDER BY time_created ASC, id ASC"
         } else {
             ""
         };
-        let msg_sql = format!(
-            "SELECT id, session_id, {m_created_col}, data FROM message {order_col}"
-        );
+        let msg_sql =
+            format!("SELECT id, session_id, {m_created_col}, data FROM message {order_col}");
         if let Ok(mut stmt) = db.conn.prepare(&msg_sql) {
             if let Ok(rows) = stmt.query_map([], |row| {
                 Ok((
@@ -974,7 +993,8 @@ fn ingest_sqlite_db(vault: &Vault, root: &Path, db_path: &Path) -> Result<(u64, 
                             }
                         }
                     }
-                    "patch" | "snapshot" | "step-start" | "step-finish" | "agent" | "compaction" => {}
+                    "patch" | "snapshot" | "step-start" | "step-finish" | "agent"
+                    | "compaction" => {}
                     _ => {
                         if let Some(text) = pobj.get("text").and_then(Value::as_str) {
                             if !text.trim().is_empty() {
@@ -1061,7 +1081,11 @@ fn ingest_sqlite_db(vault: &Vault, root: &Path, db_path: &Path) -> Result<(u64, 
             title: resolved_title,
             model_slug,
             workspace_path: directory.filter(|d| !d.trim().is_empty()),
-            created_at: if created_at > 0 { created_at } else { now_millis() },
+            created_at: if created_at > 0 {
+                created_at
+            } else {
+                now_millis()
+            },
             updated_at: updated_at.max(created_at),
             metadata,
             messages,

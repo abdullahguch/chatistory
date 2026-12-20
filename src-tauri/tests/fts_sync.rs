@@ -1,6 +1,8 @@
 mod common;
 
-use chatistory_lib::db::{Database, SearchHit, SearchOptions, SNIPPET_MARK_END, SNIPPET_MARK_START};
+use chatistory_lib::db::{
+    Database, SearchHit, SearchOptions, SNIPPET_MARK_END, SNIPPET_MARK_START,
+};
 use chatistory_lib::ingest::{process_payload, Platform};
 use chatistory_lib::vault::Vault;
 use rusqlite::params;

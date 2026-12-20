@@ -38,8 +38,9 @@ const MAX_INLINE_ASSET_BYTES: usize = 32 * 1024 * 1024;
 const MAX_SCAN_DEPTH: usize = 4;
 
 /// Extensions handled by the generic importer.
-const SUPPORTED_EXTENSIONS: [&str; 8] =
-    ["json", "jsonl", "ndjson", "md", "markdown", "txt", "html", "htm"];
+const SUPPORTED_EXTENSIONS: [&str; 8] = [
+    "json", "jsonl", "ndjson", "md", "markdown", "txt", "html", "htm",
+];
 
 pub fn import(path: &Path, vault: &Vault) -> Result<ImportReport> {
     let files = collect_files(path)?;
@@ -120,13 +121,14 @@ fn import_file(file: &Path, vault: &Vault, report: &mut ImportReport) -> Result<
 
     for (index, conversation) in conversations.into_iter().enumerate() {
         report.conversations_seen += 1;
-        let (payload, prepared) = match build_payload(&conversation, file, &source_key, index, modified) {
-            Some(pair) => pair,
-            None => {
-                report.skipped += 1;
-                continue;
-            }
-        };
+        let (payload, prepared) =
+            match build_payload(&conversation, file, &source_key, index, modified) {
+                Some(pair) => pair,
+                None => {
+                    report.skipped += 1;
+                    continue;
+                }
+            };
         if let Err(error) = ingest_payload(vault, &payload, &prepared, report) {
             report.skipped += 1;
             report.record_error(format!("{}: {error}", file.display()));

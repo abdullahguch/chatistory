@@ -116,7 +116,8 @@ fn import_file(path: &Path, vault: &Vault, report: &mut ImportReport) -> Result<
         .unwrap_or("chatbox-session");
 
     for (index, session) in sessions.iter().enumerate() {
-        let Some((payload, prepared)) = build_payload(session.as_object(), fallback_id, index, path)
+        let Some((payload, prepared)) =
+            build_payload(session.as_object(), fallback_id, index, path)
         else {
             report.skipped += 1;
             continue;
@@ -190,7 +191,10 @@ fn build_payload(
                 .or_else(|| message.get("parts")),
         );
         let thinking = rendered.thinking.clone().or_else(|| {
-            string_field(message, &["reasoningContent", "reasoning_content", "thinking"])
+            string_field(
+                message,
+                &["reasoningContent", "reasoning_content", "thinking"],
+            )
         });
         if rendered.text.trim().is_empty() && thinking.is_none() && rendered.assets.is_empty() {
             continue;

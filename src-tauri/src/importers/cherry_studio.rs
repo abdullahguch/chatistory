@@ -198,7 +198,10 @@ fn read_zip(
                             .map(str::to_string);
                         if let Some(name) = candidate_name {
                             if let Some(bytes) = zip_files.get(&name) {
-                                obj.insert("base64".to_string(), Value::String(encode_base64(bytes)));
+                                obj.insert(
+                                    "base64".to_string(),
+                                    Value::String(encode_base64(bytes)),
+                                );
                             }
                         }
                     }
@@ -756,7 +759,7 @@ fn read_database(path: &Path) -> Result<Vec<(IngestConversationPayload, Vec<Prep
 
 fn encode_base64(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
@@ -819,9 +822,21 @@ fn read_sqlite_topics(
     let t_cols = sqlite_columns(&db.conn, topic_table);
     let m_cols = sqlite_columns(&db.conn, message_table);
 
-    let t_name = if t_cols.contains("name") { "name" } else { "NULL" };
-    let t_created = if t_cols.contains("createdAt") { "createdAt" } else { "NULL" };
-    let t_updated = if t_cols.contains("updatedAt") { "updatedAt" } else { "NULL" };
+    let t_name = if t_cols.contains("name") {
+        "name"
+    } else {
+        "NULL"
+    };
+    let t_created = if t_cols.contains("createdAt") {
+        "createdAt"
+    } else {
+        "NULL"
+    };
+    let t_updated = if t_cols.contains("updatedAt") {
+        "updatedAt"
+    } else {
+        "NULL"
+    };
 
     let mut topics: HashMap<String, TopicRow> = HashMap::new();
     let topic_sql = format!("SELECT id, {t_name}, {t_created}, {t_updated} FROM {topic_table}");
@@ -852,12 +867,36 @@ fn read_sqlite_topics(
     drop(rows);
     drop(statement);
 
-    let m_parent = if m_cols.contains("parentId") { "parentId" } else { "NULL" };
-    let m_topic = if m_cols.contains("topicId") { "topicId" } else { "NULL" };
-    let m_role = if m_cols.contains("role") { "role" } else { "''" };
-    let m_data = if m_cols.contains("data") { "data" } else { "NULL" };
-    let m_created = if m_cols.contains("createdAt") { "createdAt" } else { "NULL" };
-    let order = if m_cols.contains("createdAt") { "ORDER BY createdAt" } else { "" };
+    let m_parent = if m_cols.contains("parentId") {
+        "parentId"
+    } else {
+        "NULL"
+    };
+    let m_topic = if m_cols.contains("topicId") {
+        "topicId"
+    } else {
+        "NULL"
+    };
+    let m_role = if m_cols.contains("role") {
+        "role"
+    } else {
+        "''"
+    };
+    let m_data = if m_cols.contains("data") {
+        "data"
+    } else {
+        "NULL"
+    };
+    let m_created = if m_cols.contains("createdAt") {
+        "createdAt"
+    } else {
+        "NULL"
+    };
+    let order = if m_cols.contains("createdAt") {
+        "ORDER BY createdAt"
+    } else {
+        ""
+    };
 
     let message_sql = format!(
         "SELECT id, {m_parent}, {m_topic}, {m_role}, {m_data}, {m_created} FROM {message_table} {order}"

@@ -136,9 +136,12 @@ pub fn store_asset_bytes(
             ensure_message_exists(transaction, asset.conversation_id, message_id)?;
         }
 
-        if let Some(existing) =
-            find_existing_asset_for_message(transaction, asset.conversation_id, asset.message_id, &sha256)?
-        {
+        if let Some(existing) = find_existing_asset_for_message(
+            transaction,
+            asset.conversation_id,
+            asset.message_id,
+            &sha256,
+        )? {
             let mut existing = existing;
             if let Some(message_id) = asset.message_id {
                 if existing.message_id.is_none() {
@@ -261,11 +264,15 @@ fn percent_decode(input: &str) -> Vec<u8> {
     output
 }
 
+/// `(message_index, asset_index, url, asset_type)` describing a remote asset
+/// that still needs to be downloaded over HTTP(S).
+pub type RemoteAssetJob = (usize, usize, String, AssetType);
+
 /// Prepare assets that do not require network downloads (`inline_text_content`,
 /// `sha256` pre-uploads, and `data:` URLs). Returns `(local_prepared, remote_refs)`.
 pub fn prepare_local_assets(
     payload: &IngestConversationPayload,
-) -> (Vec<PreparedAsset>, Vec<(usize, usize, String, AssetType)>) {
+) -> (Vec<PreparedAsset>, Vec<RemoteAssetJob>) {
     let mut local = Vec::new();
     let mut remote = Vec::new();
 

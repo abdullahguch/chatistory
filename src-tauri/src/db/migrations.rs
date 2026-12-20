@@ -219,7 +219,10 @@ mod tests {
         // Update title and verify rowid-keyed trigger updates FTS.
         database
             .with_connection(|conn| {
-                conn.execute("UPDATE conversations SET title = 'Renamed Title' WHERE id = 'c1'", [])?;
+                conn.execute(
+                    "UPDATE conversations SET title = 'Renamed Title' WHERE id = 'c1'",
+                    [],
+                )?;
                 Ok(())
             })
             .unwrap();

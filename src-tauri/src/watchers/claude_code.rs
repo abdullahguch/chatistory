@@ -553,7 +553,10 @@ fn flatten_tool_result_with_assets(
             let mut parts = Vec::new();
             for item in items {
                 if let Some(obj) = item.as_object() {
-                    if matches!(obj.get("type").and_then(Value::as_str), Some("image" | "document")) {
+                    if matches!(
+                        obj.get("type").and_then(Value::as_str),
+                        Some("image" | "document")
+                    ) {
                         if let Some((asset, prep)) = image_block_asset(obj) {
                             let idx = assets.len();
                             assets.push(asset);

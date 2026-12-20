@@ -131,7 +131,7 @@ pub(crate) async fn ingest(
                     return Ok(AssetReport {
                         failed: remote_prepared.len(),
                         errors: vec![
-                            "vault changed before remote assets finished downloading".to_string(),
+                            "vault changed before remote assets finished downloading".to_string()
                         ],
                         ..AssetReport::default()
                     });
@@ -240,9 +240,11 @@ pub(crate) async fn upload_asset(
                 Some(message_id)
             } else {
                 match external_message_id {
-                    Some(external_id) => {
-                        Some(resolve_message_id(vault.db(), &conversation_id, &external_id)?)
-                    }
+                    Some(external_id) => Some(resolve_message_id(
+                        vault.db(),
+                        &conversation_id,
+                        &external_id,
+                    )?),
                     None => None,
                 }
             };

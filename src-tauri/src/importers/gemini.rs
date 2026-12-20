@@ -280,7 +280,10 @@ fn parse_html_activity(html: &str) -> Vec<ActivityGroup> {
             .find("Prompted ")
             .map(|start| {
                 let slice = &cell[start..];
-                let end = slice.find("<br").or_else(|| slice.find("</div>")).unwrap_or(slice.len());
+                let end = slice
+                    .find("<br")
+                    .or_else(|| slice.find("</div>"))
+                    .unwrap_or(slice.len());
                 strip_prompt_prefix(&html_to_markdown(&slice[..end]))
             })
             .unwrap_or_default();
@@ -328,7 +331,10 @@ fn parse_html_activity(html: &str) -> Vec<ActivityGroup> {
                 let val = &attrs[src_pos + 5..];
                 if let Some(q) = val.find('"') {
                     let src = val[..q].trim();
-                    if !src.is_empty() && !src.starts_with("http") && !media.contains(&src.to_string()) {
+                    if !src.is_empty()
+                        && !src.starts_with("http")
+                        && !media.contains(&src.to_string())
+                    {
                         media.push(src.to_string());
                     }
                 }

@@ -94,7 +94,10 @@ impl AppState {
     }
 
     fn notifier(&self) -> Option<VaultChangedCallback> {
-        self.on_vault_changed.lock().ok().and_then(|guard| guard.clone())
+        self.on_vault_changed
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
     }
 
     /// Start the local file watchers once a vault is open.

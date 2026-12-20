@@ -73,7 +73,8 @@ impl AssetDownloader {
                         return Err(err);
                     }
                     last_error = Some(err);
-                    tokio::time::sleep(Duration::from_millis(RETRY_DELAYS_MS[attempt])).await;
+                    let delay_ms = RETRY_DELAYS_MS.get(attempt).copied().unwrap_or(1_200);
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                 }
             }
         }
@@ -115,9 +116,12 @@ impl AssetDownloader {
                 let location_str = location
                     .to_str()
                     .map_err(|_| (download_error("invalid redirect Location header"), false))?;
-                current = current
-                    .join(location_str)
-                    .map_err(|error| (download_error(format!("invalid redirect URL: {error}")), false))?;
+                current = current.join(location_str).map_err(|error| {
+                    (
+                        download_error(format!("invalid redirect URL: {error}")),
+                        false,
+                    )
+                })?;
                 current = parse_download_url(current.as_str()).map_err(|err| (err, false))?;
                 continue;
             }
@@ -155,8 +159,10 @@ impl AssetDownloader {
                     .unwrap_or_default()
                     .trim()
                     .to_ascii_lowercase();
-                if matches!(expected, AssetType::Image | AssetType::Audio | AssetType::Video)
-                    && (essence == "text/html" || essence == "application/xhtml+xml")
+                if matches!(
+                    expected,
+                    AssetType::Image | AssetType::Audio | AssetType::Video
+                ) && (essence == "text/html" || essence == "application/xhtml+xml")
                 {
                     return Err((
                         download_error(format!(
@@ -177,10 +183,7 @@ impl AssetDownloader {
             {
                 if bytes.len().saturating_add(chunk.len()) > self.max_bytes {
                     return Err((
-                        download_error(format!(
-                            "asset exceeds the {} byte limit",
-                            self.max_bytes
-                        )),
+                        download_error(format!("asset exceeds the {} byte limit", self.max_bytes)),
                         false,
                     ));
                 }
@@ -221,9 +224,9 @@ fn parse_download_url(url: &str) -> Result<Url> {
 }
 
 async fn validate_resolved_host(url: &Url, allow_loopback: bool) -> Result<()> {
-    let host = url
-        .host_str()
-        .ok_or_else(|| ChatistoryError::InvalidPayload("asset URL must include a host".to_string()))?;
+    let host = url.host_str().ok_or_else(|| {
+        ChatistoryError::InvalidPayload("asset URL must include a host".to_string())
+    })?;
 
     // Check literal IP hosts directly (also avoids DNS lookup for IP literals).
     let stripped = host.trim_start_matches('[').trim_end_matches(']');

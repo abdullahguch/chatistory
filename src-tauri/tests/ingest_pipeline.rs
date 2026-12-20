@@ -411,17 +411,36 @@ fn partial_updates_preserve_richer_existing_fields_and_prevent_cycles() {
     process_payload(database, &cycle_attempt).expect("cross-payload cycle rejected safely");
 
     let detail = database
-        .get_conversation(&database.find_conversation_id("chatgpt", "conv-preserve").unwrap().unwrap())
+        .get_conversation(
+            &database
+                .find_conversation_id("chatgpt", "conv-preserve")
+                .unwrap()
+                .unwrap(),
+        )
         .expect("get detail");
     assert_eq!(detail.title, "Rich Title");
     assert_eq!(detail.model_slug.as_deref(), Some("gpt-4o"));
 
-    let u1 = detail.messages.iter().find(|m| m.external_message_id == "u1").unwrap();
-    let a1 = detail.messages.iter().find(|m| m.external_message_id == "a1").unwrap();
-    assert_eq!(u1.parent_message_id, None, "cross-payload cycle must be rejected");
+    let u1 = detail
+        .messages
+        .iter()
+        .find(|m| m.external_message_id == "u1")
+        .unwrap();
+    let a1 = detail
+        .messages
+        .iter()
+        .find(|m| m.external_message_id == "a1")
+        .unwrap();
+    assert_eq!(
+        u1.parent_message_id, None,
+        "cross-payload cycle must be rejected"
+    );
     assert_eq!(a1.parent_message_id.as_deref(), Some(u1.id.as_str()));
     assert_eq!(a1.content_markdown, "Detailed answer");
-    assert_eq!(a1.thinking_markdown.as_deref(), Some("deep chain of thought"));
+    assert_eq!(
+        a1.thinking_markdown.as_deref(),
+        Some("deep chain of thought")
+    );
     assert_eq!(a1.model_slug.as_deref(), Some("o3"));
     assert_eq!(a1.raw_payload_json.as_deref(), Some(r#"{"raw":true}"#));
 }
@@ -434,9 +453,20 @@ fn same_sha256_assets_attach_to_multiple_messages() {
     let vault = Vault::create(directory.path().join("vault")).expect("create vault");
     let payload = common::branching_payload();
     let outcome = process_payload(vault.db(), &payload).expect("ingest");
-    let detail = vault.db().get_conversation(&outcome.conversation_id).expect("detail");
-    let m1 = detail.messages.iter().find(|m| m.external_message_id == "a1").unwrap();
-    let m2 = detail.messages.iter().find(|m| m.external_message_id == "a2").unwrap();
+    let detail = vault
+        .db()
+        .get_conversation(&outcome.conversation_id)
+        .expect("detail");
+    let m1 = detail
+        .messages
+        .iter()
+        .find(|m| m.external_message_id == "a1")
+        .unwrap();
+    let m2 = detail
+        .messages
+        .iter()
+        .find(|m| m.external_message_id == "a2")
+        .unwrap();
 
     let bytes = b"shared-image-bytes-across-branches";
     let first = store_asset_bytes(
@@ -473,13 +503,28 @@ fn same_sha256_assets_attach_to_multiple_messages() {
     assert_ne!(first.asset_id, second.asset_id);
     assert!(second.deduplicated);
 
-    let after = vault.db().get_conversation(&outcome.conversation_id).expect("detail after");
+    let after = vault
+        .db()
+        .get_conversation(&outcome.conversation_id)
+        .expect("detail after");
     assert_eq!(
-        after.messages.iter().find(|m| m.id == m1.id).unwrap().assets.len(),
+        after
+            .messages
+            .iter()
+            .find(|m| m.id == m1.id)
+            .unwrap()
+            .assets
+            .len(),
         1
     );
     assert_eq!(
-        after.messages.iter().find(|m| m.id == m2.id).unwrap().assets.len(),
+        after
+            .messages
+            .iter()
+            .find(|m| m.id == m2.id)
+            .unwrap()
+            .assets
+            .len(),
         1
     );
 }

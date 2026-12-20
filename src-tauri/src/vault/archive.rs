@@ -538,14 +538,14 @@ pub fn merge_vault(source: &Path, vault: &Vault) -> Result<MergeReport> {
         warnings: Vec::new(),
     };
 
-    let conversations = load_source_conversations(&source_conn)?;
+    let conversations = load_source_conversations(source_conn)?;
     report.conversations_seen = conversations.len();
 
     let target_root = vault.root().to_path_buf();
 
     vault.db().with_transaction(|transaction| {
         for conversation in &conversations {
-            let messages = match load_source_messages(&source_conn, &conversation.id) {
+            let messages = match load_source_messages(source_conn, &conversation.id) {
                 Ok(messages) => messages,
                 Err(error) => {
                     report.skipped += 1;
@@ -556,7 +556,7 @@ pub fn merge_vault(source: &Path, vault: &Vault) -> Result<MergeReport> {
                     continue;
                 }
             };
-            let assets = match load_source_assets(&source_conn, &conversation.id) {
+            let assets = match load_source_assets(source_conn, &conversation.id) {
                 Ok(assets) => assets,
                 Err(error) => {
                     report.skipped += 1;

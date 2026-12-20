@@ -154,7 +154,13 @@ impl SessionBuilder {
         }
     }
 
-    fn stable_id(&self, role: MessageRole, created_at: i64, content: &str, explicit_id: Option<&str>) -> String {
+    fn stable_id(
+        &self,
+        role: MessageRole,
+        created_at: i64,
+        content: &str,
+        explicit_id: Option<&str>,
+    ) -> String {
         let prefix = self
             .session_id
             .as_deref()
@@ -336,8 +342,8 @@ impl SessionBuilder {
                     .or_else(|| payload.get("input"))
                     .unwrap_or(&Value::Null);
                 let rendered = pretty_json(input);
-                let explicit_id =
-                    non_empty_str(payload.get("call_id")).or_else(|| non_empty_str(payload.get("id")));
+                let explicit_id = non_empty_str(payload.get("call_id"))
+                    .or_else(|| non_empty_str(payload.get("id")));
                 let content =
                     clamp_tool_text(format!("**Tool call: {name}**\n```json\n{rendered}\n```"));
                 self.push_with_id(
@@ -450,11 +456,11 @@ impl SessionBuilder {
                 for field in ["images", "local_images"] {
                     if let Some(items) = payload.get(field).and_then(Value::as_array) {
                         for item in items {
-                            if let Some(raw) = item.as_str().map(str::trim).filter(|s| !s.is_empty())
+                            if let Some(raw) =
+                                item.as_str().map(str::trim).filter(|s| !s.is_empty())
                             {
                                 if raw.starts_with("data:") {
-                                    if let Some((bytes, mime)) =
-                                        crate::ingest::decode_data_url(raw)
+                                    if let Some((bytes, mime)) = crate::ingest::decode_data_url(raw)
                                     {
                                         let mime_type =
                                             mime.unwrap_or_else(|| "image/png".to_string());

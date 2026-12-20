@@ -83,8 +83,9 @@ pub fn import(path: &Path, vault: &Vault) -> Result<ImportReport> {
 
 fn extract_zip_to_temp(zip_path: &Path) -> Result<tempfile::TempDir> {
     let file = fs::File::open(zip_path).map_err(|error| ChatistoryError::io(zip_path, error))?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|error| ChatistoryError::InvalidPayload(format!("invalid zip archive: {error}")))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|error| {
+        ChatistoryError::InvalidPayload(format!("invalid zip archive: {error}"))
+    })?;
     let dir = tempfile::Builder::new()
         .prefix("chatistory-claude-")
         .tempdir()
@@ -92,10 +93,10 @@ fn extract_zip_to_temp(zip_path: &Path) -> Result<tempfile::TempDir> {
     let mut total_bytes: u64 = 0;
     const MAX_EXTRACT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
     for index in 0..archive.len() {
-        let mut entry = archive
-            .by_index(index)
-            .map_err(|error| ChatistoryError::InvalidPayload(format!("zip entry error: {error}")))?;
-        let Some(rel) = entry.enclosed_name().map(PathBuf::from) else {
+        let mut entry = archive.by_index(index).map_err(|error| {
+            ChatistoryError::InvalidPayload(format!("zip entry error: {error}"))
+        })?;
+        let Some(rel) = entry.enclosed_name() else {
             continue;
         };
         let target = dir.path().join(rel);
@@ -106,8 +107,10 @@ fn extract_zip_to_temp(zip_path: &Path) -> Result<tempfile::TempDir> {
         if let Some(parent) = target.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let mut out = fs::File::create(&target).map_err(|error| ChatistoryError::io(&target, error))?;
-        let copied = io::copy(&mut entry, &mut out).map_err(|error| ChatistoryError::io(&target, error))?;
+        let mut out =
+            fs::File::create(&target).map_err(|error| ChatistoryError::io(&target, error))?;
+        let copied =
+            io::copy(&mut entry, &mut out).map_err(|error| ChatistoryError::io(&target, error))?;
         total_bytes = total_bytes.saturating_add(copied);
         if total_bytes > MAX_EXTRACT_BYTES {
             return Err(ChatistoryError::InvalidPayload(
@@ -247,7 +250,11 @@ fn build_payload(
                     && *value != "00000000-0000-4000-8000-000000000000"
             })
             .map(str::to_string)
-            .or_else(|| messages.last().map(|prev: &IngestMessage| prev.external_message_id.clone()));
+            .or_else(|| {
+                messages
+                    .last()
+                    .map(|prev: &IngestMessage| prev.external_message_id.clone())
+            });
 
         let message_time = parse_time(message.get("created_at"))
             .or_else(|| parse_time(message.get("updated_at")))
@@ -472,8 +479,11 @@ fn collect_attachments(
                 "webp" => "image/webp".to_string(),
                 "gif" => "image/gif".to_string(),
                 "svg" => "image/svg+xml".to_string(),
-                "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document".to_string(),
-                "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".to_string(),
+                "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    .to_string(),
+                "xlsx" => {
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".to_string()
+                }
                 _ => mime_from_filename(file_name.as_deref().unwrap_or_default()).to_string(),
             },
             None => mime_from_filename(file_name.as_deref().unwrap_or_default()).to_string(),
