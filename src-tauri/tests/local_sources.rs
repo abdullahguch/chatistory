@@ -14,8 +14,9 @@ use chatistory_lib::watchers::{
 };
 
 /// Every watcher adapter (`AdapterKind::ALL`): OpenCode, Claude Code, Codex,
-/// Continue.dev, VS Code agents, LM Studio, Jan, Open WebUI and AnythingLLM.
-const WATCHER_ADAPTERS: usize = 9;
+/// Continue.dev, VS Code agents, LM Studio, Jan, Open WebUI, AnythingLLM and
+/// Cursor.
+const WATCHER_ADAPTERS: usize = 10;
 
 fn fixture_root(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1188,18 +1189,18 @@ fn aider_import_normalizes_history_files_and_is_idempotent() {
     let history = "\
 # aider chat started at 2025-01-02 10:00:00
 
-> Add a date parser
+#### Add a date parser
 
-#### Here is a parser:
+Here is a parser:
 
 ```python
 def parse(value):
     return value
 ```
 
-> Now rename it
+#### Now rename it
 
-#### Renamed.
+Renamed.
 ";
     fs::write(repo.join(".aider.chat.history.md"), history).unwrap();
 
@@ -2161,4 +2162,442 @@ fn cursor_import_reports_databases_without_chat_history() {
         error,
         chatistory_lib::ChatistoryError::NotFound(_)
     ));
+}
+
+// ---------------------------------------------------------------------------
+// P1 regression tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn opencode_sqlite_db_ingests_sessions_reasoning_and_tools() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let root = directory.path().join("opencode");
+    fs::create_dir_all(&root).unwrap();
+    let db_path = root.join("opencode.db");
+
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER);
+         CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+         CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, time_created INTEGER, data TEXT);",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO session VALUES ('oc-sql-1', 'SQLite session', '/repo/app', 1735812000000, 1735812005000)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO message VALUES ('oc-m1', 'oc-sql-1', 1735812000000, ?1)",
+        [r#"{"role":"user","model":{"modelID":"claude-sonnet-4"},"time":{"created":1735812000000}}"#],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO part VALUES ('oc-p1', 'oc-m1', 1735812000000, ?1)",
+        [r#"{"type":"text","text":"Explain this bug"}"#],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO message VALUES ('oc-m2', 'oc-sql-1', 1735812002000, ?1)",
+        [r#"{"role":"assistant","parentID":"oc-m1","model":"claude-sonnet-4","time":{"created":1735812002000}}"#],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO part VALUES ('oc-p2', 'oc-m2', 1735812002000, ?1)",
+        [r#"{"type":"reasoning","text":"Check the borrow checker."}"#],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO part VALUES ('oc-p3', 'oc-m2', 1735812002001, ?1)",
+        [r#"{"type":"text","text":"The lifetime is too short."}"#],
+    )
+    .unwrap();
+    drop(conn);
+
+    let (_vault_dir, vault) = temp_vault();
+    let scan = opencode::scan_root(&vault, &root);
+    assert!(scan.errors.is_empty(), "errors: {:?}", scan.errors);
+    assert_eq!(scan.conversations, 1);
+
+    let messages = messages_by_external_id(vault.db());
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages["oc-m1"], "Explain this bug");
+    assert_eq!(messages["oc-m2"], "The lifetime is too short.");
+
+    let thinking: Option<String> = vault
+        .db()
+        .with_connection(|c| {
+            Ok(c.query_row(
+                "SELECT thinking_markdown FROM messages WHERE external_message_id = 'oc-m2'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(thinking.as_deref(), Some("Check the borrow checker."));
+}
+
+#[test]
+fn cursor_watcher_handles_headers_order_object_thinking_and_tool_data() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let root = directory.path().join("Cursor/User");
+    let global = root.join("globalStorage");
+    fs::create_dir_all(&global).unwrap();
+    let db_path = global.join("state.vscdb");
+
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT);
+         CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO cursorDiskKV VALUES (?1, ?2)",
+        [
+            "composerData:cur-watch-1",
+            r#"{"composerId":"cur-watch-1","name":"Cursor Live","createdAt":"2025-01-02T10:00:00Z","fullConversationHeadersOnly":[{"bubbleId":"b1","type":1},{"bubbleId":"b2","type":2}]}"#,
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO cursorDiskKV VALUES (?1, ?2)",
+        [
+            "bubbleId:cur-watch-1:b1",
+            r#"{"bubbleId":"b1","type":1,"text":"Run cargo test"}"#,
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO cursorDiskKV VALUES (?1, ?2)",
+        [
+            "bubbleId:cur-watch-1:b2",
+            r#"{"bubbleId":"b2","type":2,"text":"All green.","thinking":{"text":"Plan test invocation."},"toolFormerData":{"name":"run_terminal","params":"{\"cmd\":\"cargo test\"}","result":"ok"}}"#,
+        ],
+    )
+    .unwrap();
+    drop(conn);
+
+    let (_vault_dir, vault) = temp_vault();
+    let scan = chatistory_lib::watchers::cursor::scan_root(&vault, &root);
+    assert!(scan.errors.is_empty(), "errors: {:?}", scan.errors);
+    assert_eq!(scan.conversations, 1);
+
+    let messages = messages_by_external_id(vault.db());
+    assert_eq!(messages.len(), 2);
+    let (assistant_id, assistant_text) = messages
+        .iter()
+        .find(|(_, text)| text.contains("All green."))
+        .expect("cursor assistant message");
+    assert!(assistant_text.contains("run_terminal"));
+
+    let thinking: Option<String> = vault
+        .db()
+        .with_connection(|c| {
+            Ok(c.query_row(
+                "SELECT thinking_markdown FROM messages WHERE external_message_id = ?1",
+                [assistant_id],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(thinking.as_deref(), Some("Plan test invocation."));
+}
+
+#[test]
+fn gemini_takeout_supports_safe_html_item_attachments_and_html_activity() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let png_bytes = b"\x89PNG\r\n\x1a\nfake-gemini-img";
+    fs::write(directory.path().join("shot.png"), png_bytes).unwrap();
+    let json = serde_json::json!([
+        {
+            "header": "Gemini Apps",
+            "title": "Prompted Describe this chart",
+            "titleUrl": "https://gemini.google.com/app/conv-gem-1",
+            "time": "2025-01-02T10:00:00.000Z",
+            "safeHtmlItem": [
+                { "html": "<p>It shows <strong>growth</strong>.</p>" }
+            ],
+            "attachedFiles": [
+                { "exportName": "shot.png" }
+            ]
+        }
+    ]);
+    fs::write(
+        directory.path().join("MyActivity.json"),
+        serde_json::to_string(&json).unwrap(),
+    )
+    .unwrap();
+
+    let (_vault_dir, vault) = temp_vault();
+    let report = import_export(Platform::Gemini, directory.path(), &vault).expect("gemini json");
+    assert_eq!(report.conversations_imported, 1);
+    assert!(report.messages_inserted >= 2);
+    assert_eq!(vault.db().stats().unwrap().assets, 1);
+
+    // Also test MyActivity.html fallback.
+    let html_dir = tempfile::tempdir().expect("temp dir");
+    let html = r#"<!doctype html><html><body>
+      <div class="outer-cell">
+        <p class="mdl-typography--title">Gemini Apps</p>
+        <div class="content-cell">Prompted Hello Gemini<br>Jan 2, 2025, 10:00:00 AM UTC<br><p>Hi there!</p></div>
+      </div>
+    </body></html>"#;
+    fs::write(html_dir.path().join("MyActivity.html"), html).unwrap();
+    let html_report =
+        import_export(Platform::Gemini, html_dir.path(), &vault).expect("gemini html");
+    assert_eq!(html_report.conversations_imported, 1);
+    assert!(html_report.messages_inserted >= 2);
+}
+
+#[test]
+fn chatgpt_export_resolves_media_and_thoughts() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let png_bytes = b"\x89PNG\r\n\x1a\nfake-chatgpt-img";
+    fs::write(directory.path().join("file-abc123-photo.png"), png_bytes).unwrap();
+    let export = serde_json::json!([
+        {
+            "id": "gpt-p1-1",
+            "title": "Media & thoughts",
+            "create_time": 1735812000.0,
+            "update_time": 1735812005.0,
+            "current_node": "n3",
+            "mapping": {
+                "n1": {
+                    "id": "n1",
+                    "parent": null,
+                    "message": {
+                        "id": "n1",
+                        "author": { "role": "user" },
+                        "create_time": 1735812000.0,
+                        "content": {
+                            "content_type": "multimodal_text",
+                            "parts": [
+                                "Analyze this image",
+                                { "content_type": "image_asset_pointer", "asset_pointer": "file-service://file-abc123" }
+                            ]
+                        }
+                    }
+                },
+                "n2": {
+                    "id": "n2",
+                    "parent": "n1",
+                    "message": {
+                        "id": "n2",
+                        "author": { "role": "assistant" },
+                        "create_time": 1735812001.0,
+                        "content": {
+                            "content_type": "thoughts",
+                            "thoughts": [{ "summary": "Plan", "content": "Inspect pixels carefully." }]
+                        }
+                    }
+                },
+                "n3": {
+                    "id": "n3",
+                    "parent": "n2",
+                    "message": {
+                        "id": "n3",
+                        "author": { "role": "assistant" },
+                        "create_time": 1735812002.0,
+                        "content": { "content_type": "text", "parts": ["Looks like a PNG."] }
+                    }
+                }
+            }
+        }
+    ]);
+    fs::write(
+        directory.path().join("conversations.json"),
+        serde_json::to_string(&export).unwrap(),
+    )
+    .unwrap();
+
+    let (_vault_dir, vault) = temp_vault();
+    let report = import_export(Platform::Chatgpt, directory.path(), &vault).expect("chatgpt");
+    assert_eq!(report.conversations_imported, 1);
+    assert_eq!(vault.db().stats().unwrap().assets, 1);
+    let thinking_count: i64 = vault
+        .db()
+        .with_connection(|c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM messages WHERE thinking_markdown LIKE '%Inspect pixels%'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(thinking_count, 1);
+}
+
+#[test]
+fn claude_export_chains_missing_parents_and_maps_short_file_type() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let export = serde_json::json!([
+        {
+            "uuid": "claude-p1-1",
+            "name": "Sequential",
+            "created_at": "2025-01-02T10:00:00Z",
+            "updated_at": "2025-01-02T10:00:05Z",
+            "chat_messages": [
+                {
+                    "uuid": "cm-1",
+                    "sender": "human",
+                    "text": "Read this PDF",
+                    "created_at": "2025-01-02T10:00:00Z",
+                    "attachments": [
+                        { "file_name": "spec.pdf", "file_type": "pdf", "extracted_content": "Spec body" }
+                    ]
+                },
+                {
+                    "uuid": "cm-2",
+                    "sender": "assistant",
+                    "text": "Done reading.",
+                    "created_at": "2025-01-02T10:00:02Z"
+                }
+            ]
+        }
+    ]);
+    fs::write(
+        directory.path().join("conversations.json"),
+        serde_json::to_string(&export).unwrap(),
+    )
+    .unwrap();
+
+    let (_vault_dir, vault) = temp_vault();
+    let report = import_export(Platform::Claude, directory.path(), &vault).expect("claude");
+    assert_eq!(report.conversations_imported, 1);
+    let parents = parents_by_external_id(vault.db());
+    all_parents_form_a_chain(&parents);
+    let mime: String = vault
+        .db()
+        .with_connection(|c| {
+            Ok(c.query_row("SELECT mime_type FROM assets LIMIT 1", [], |row| row.get(0))?)
+        })
+        .unwrap();
+    assert_eq!(mime, "application/pdf");
+}
+
+#[test]
+fn open_webui_reads_plain_string_chat_message_content_and_data_images() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let data_dir = directory.path().join("data");
+    fs::create_dir_all(&data_dir).unwrap();
+    let db_path = data_dir.join("webui.db");
+
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE chat (id TEXT PRIMARY KEY, title TEXT, chat TEXT, created_at INTEGER, updated_at INTEGER);
+         CREATE TABLE chat_message (id TEXT PRIMARY KEY, chat_id TEXT, parent_id TEXT, role TEXT, content TEXT, model_id TEXT, files TEXT, created_at INTEGER);",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO chat VALUES ('ow-p1-1', 'Plain text chat', '{}', 1735812000, 1735812010)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO chat_message VALUES ('om-1', 'ow-p1-1', NULL, 'user', 'Hello plain string!', 'llama3', NULL, 1735812000)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO chat_message VALUES ('om-2', 'ow-p1-1', 'om-1', 'assistant', 'Hi back!', 'llama3', ?1, 1735812005)",
+        [r#"[{"type":"image","url":"data:image/png;base64,aGVsbG8="}]"#],
+    )
+    .unwrap();
+    drop(conn);
+
+    let (_vault_dir, vault) = temp_vault();
+    let scan = chatistory_lib::watchers::open_webui::scan_root(&vault, directory.path());
+    assert!(scan.errors.is_empty(), "errors: {:?}", scan.errors);
+    assert_eq!(scan.conversations, 1);
+
+    let messages = messages_by_external_id(vault.db());
+    assert_eq!(messages["om-1"], "Hello plain string!");
+    assert_eq!(messages["om-2"], "Hi back!");
+    assert_eq!(vault.db().stats().unwrap().assets, 1);
+}
+
+#[test]
+fn lm_studio_preserves_sibling_branches_and_selected_parent() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let conv = serde_json::json!({
+        "name": "Branch test",
+        "createdAt": 1735812000000i64,
+        "messages": [
+            {
+                "currentlySelected": 0,
+                "versions": [
+                    { "role": "user", "content": [{ "type": "text", "text": "Question" }] }
+                ]
+            },
+            {
+                "currentlySelected": 0,
+                "versions": [
+                    { "role": "assistant", "content": [{ "type": "text", "text": "Answer A" }] },
+                    { "role": "assistant", "content": [{ "type": "text", "text": "Answer B" }] }
+                ]
+            },
+            {
+                "currentlySelected": 0,
+                "versions": [
+                    { "role": "user", "content": [{ "type": "text", "text": "Follow-up" }] }
+                ]
+            }
+        ]
+    });
+    fs::write(
+        directory.path().join("branch.conversation.json"),
+        serde_json::to_string(&conv).unwrap(),
+    )
+    .unwrap();
+
+    let (_vault_dir, vault) = temp_vault();
+    let scan = chatistory_lib::watchers::lm_studio::scan_root(&vault, directory.path());
+    assert!(scan.errors.is_empty(), "errors: {:?}", scan.errors);
+    assert_eq!(scan.conversations, 1);
+
+    let messages = messages_by_external_id(vault.db());
+    assert_eq!(messages.len(), 4);
+    let parents = parents_by_external_id(vault.db());
+    let ans_a = messages
+        .iter()
+        .find(|(_, text)| text.as_str() == "Answer A")
+        .map(|(id, _)| id.clone())
+        .unwrap();
+    let ans_b = messages
+        .iter()
+        .find(|(_, text)| text.as_str() == "Answer B")
+        .map(|(id, _)| id.clone())
+        .unwrap();
+    let follow = messages
+        .iter()
+        .find(|(_, text)| text.as_str() == "Follow-up")
+        .map(|(id, _)| id.clone())
+        .unwrap();
+    assert_eq!(parents[&ans_a], parents[&ans_b]);
+    assert_eq!(parents[&follow].as_deref(), Some(ans_a.as_str()));
+}
+
+#[test]
+fn read_only_db_open_copy_recovers_uncheckpointed_wal_rows() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let db_path = directory.path().join("wal-test.db");
+
+    let writer = rusqlite::Connection::open(&db_path).unwrap();
+    writer.pragma_update(None, "journal_mode", "WAL").unwrap();
+    writer
+        .execute_batch(
+            "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);
+             INSERT INTO notes VALUES (1, 'uncheckpointed-wal-row');",
+        )
+        .unwrap();
+    // Keep `writer` open so changes remain in the WAL file.
+    let ro = chatistory_lib::watchers::common::ReadOnlyDb::open_copy(&db_path)
+        .expect("open_copy with WAL");
+    let body: String = ro
+        .conn
+        .query_row("SELECT body FROM notes WHERE id = 1", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(body, "uncheckpointed-wal-row");
+    drop(ro);
+    drop(writer);
 }

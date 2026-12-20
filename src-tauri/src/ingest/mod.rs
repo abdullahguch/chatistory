@@ -14,8 +14,9 @@ mod process;
 mod types;
 
 pub use assets::{
-    conversation_platform_by_id, persist_payload_assets, resolve_message_id, store_asset_bytes,
-    AssetReport, NewAsset, PreparedAsset, PreparedAssetContent, StoredAsset,
+    conversation_platform_by_id, decode_data_url, persist_payload_assets, prepare_local_assets,
+    resolve_message_id, store_asset_bytes, AssetReport, NewAsset, PreparedAsset,
+    PreparedAssetContent, StoredAsset,
 };
 pub use process::{process_payload, process_payload_in_transaction};
 pub use types::{

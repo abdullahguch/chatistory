@@ -31,5 +31,12 @@ export {
   collectConversationUrls,
   listChatGptConversationUrls,
   listClaudeConversationUrls,
+  listGrokConversationUrls,
+  listDeepSeekConversationUrls,
   MAX_BULK_URLS,
 } from "../src/content/bulk";
+export {
+  appendDeltaText,
+  mergeCumulativeText,
+  readOpenAiStream,
+} from "../src/content/adapters/web";

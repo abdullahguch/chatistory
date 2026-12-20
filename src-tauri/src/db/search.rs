@@ -7,6 +7,11 @@ use super::Database;
 
 const MAX_QUERY_TOKENS: usize = 32;
 
+/// Private-use delimiters wrapped around FTS5 matched tokens so Markdown
+/// `[links]` in message snippets are never mis-highlighted as search hits.
+pub const SNIPPET_MARK_START: &str = "\u{E000}";
+pub const SNIPPET_MARK_END: &str = "\u{E001}";
+
 #[derive(Debug, Clone)]
 pub struct SearchOptions {
     pub limit: usize,
@@ -80,7 +85,7 @@ pub(super) fn search(
                 c.title,
                 c.platform,
                 m.role,
-                snippet(messages_fts, 3, '[', ']', '…', 18) AS snippet,
+                snippet(messages_fts, 3, ?6, ?7, '…', 18) AS snippet,
                 bm25(messages_fts) AS rank,
                 m.created_at
              FROM messages_fts
@@ -99,7 +104,9 @@ pub(super) fn search(
                 options.platform.as_deref(),
                 options.conversation_id.as_deref(),
                 limit,
-                offset
+                offset,
+                SNIPPET_MARK_START,
+                SNIPPET_MARK_END
             ],
             |row| {
                 Ok(SearchHit {

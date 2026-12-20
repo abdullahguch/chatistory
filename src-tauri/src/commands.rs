@@ -7,13 +7,16 @@ use tauri::State;
 use crate::db::{ConversationDetail, SearchOptions};
 use crate::error::{ChatistoryError, Result};
 use crate::importers::{import_export, ImportReport};
-use crate::ingest::{process_payload, IngestConversationPayload, IngestOutcome, Platform};
+use crate::ingest::{
+    persist_payload_assets, prepare_local_assets, process_payload, IngestConversationPayload,
+    IngestOutcome, Platform,
+};
 use crate::server::IngestServer;
 use crate::vault::{
     export_vault, merge_vault, resolve_asset_path, ArchiveReport, MergeReport, Vault, VaultHandle,
     VaultSummary, VaultValidation,
 };
-use crate::watchers::{WatcherManager, WatcherRoots, WatcherStatusReport};
+use crate::watchers::{VaultChangedCallback, WatcherManager, WatcherRoots, WatcherStatusReport};
 
 /// Desktop-wide state. A single vault is open at a time, mirroring the
 /// single-writer SQLite design. The same handle is shared with the loopback
@@ -25,6 +28,7 @@ pub struct AppState {
     server_error: Arc<Mutex<Option<String>>>,
     watchers: Arc<Mutex<Option<WatcherManager>>>,
     watchers_error: Arc<Mutex<Option<String>>>,
+    on_vault_changed: Arc<Mutex<Option<VaultChangedCallback>>>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -83,17 +87,34 @@ impl AppState {
         }
     }
 
-    /// Start the local file watchers once a vault is open. Watchers share the
-    /// active [`VaultHandle`], so swapping vaults keeps them pointed at the
-    /// currently open vault.
+    pub fn set_vault_changed_notifier(&self, notifier: VaultChangedCallback) {
+        if let Ok(mut guard) = self.on_vault_changed.lock() {
+            *guard = Some(notifier);
+        }
+    }
+
+    fn notifier(&self) -> Option<VaultChangedCallback> {
+        self.on_vault_changed.lock().ok().and_then(|guard| guard.clone())
+    }
+
+    /// Start the local file watchers once a vault is open.
     pub fn ensure_watchers(&self) {
         if let Ok(guard) = self.watchers.lock() {
             if guard.is_some() {
                 return;
             }
         }
+        self.restart_watchers();
+    }
 
-        let manager = WatcherManager::start(self.vault_handle(), WatcherRoots::defaults());
+    /// Restart watchers so switching to a different vault always performs a
+    /// fresh initial scan of local session stores into the new vault.
+    pub fn restart_watchers(&self) {
+        let manager = WatcherManager::start_with_notifier(
+            self.vault_handle(),
+            WatcherRoots::defaults(),
+            self.notifier(),
+        );
         match self.watchers.lock() {
             Ok(mut guard) => {
                 if let Some(previous) = guard.replace(manager) {
@@ -118,6 +139,13 @@ impl AppState {
             if let Some(manager) = guard.take() {
                 manager.stop();
             }
+        }
+    }
+
+    /// Close and checkpoint the active vault if one is open.
+    pub fn close_vault(&self) {
+        if let Ok(Some(vault)) = self.take_vault() {
+            let _ = vault.close();
         }
     }
 
@@ -227,9 +255,9 @@ fn install_vault(state: &AppState, path: PathBuf, create: bool) -> Result<VaultS
         let _ = previous.close();
     }
 
-    // Watchers ingest into whichever vault is open; start them now so opening a
-    // vault triggers an initial scan of the local session stores.
-    state.ensure_watchers();
+    // Restart watchers when opening/switching vaults so the new vault always
+    // receives an initial scan of the local session stores.
+    state.restart_watchers();
 
     Ok(summary)
 }
@@ -392,7 +420,17 @@ pub async fn ingest_conversation(
     payload: IngestConversationPayload,
 ) -> std::result::Result<IngestOutcome, String> {
     let state = state.inner().clone();
-    run_blocking(move || state.with_vault(|vault| process_payload(vault.db(), &payload))).await
+    run_blocking(move || {
+        let (local_prepared, _remote) = prepare_local_assets(&payload);
+        state.with_vault(|vault| {
+            let outcome = process_payload(vault.db(), &payload)?;
+            if !local_prepared.is_empty() {
+                let _ = persist_payload_assets(vault, &payload, &local_prepared);
+            }
+            Ok(outcome)
+        })
+    })
+    .await
 }
 
 #[tauri::command]

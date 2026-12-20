@@ -335,6 +335,58 @@ export async function forwardToVault(
   };
 }
 
+async function uploadAssetToVault(input: {
+  conversationId: string;
+  messageExternalId?: string;
+  assetType?: string;
+  mimeType: string;
+  filename?: string;
+  sourceUrl?: string;
+  dataBase64: string;
+}): Promise<IngestResult> {
+  const settings = await loadSettings();
+  if (!settings.enabled || !settings.token) {
+    return { ok: false, error: "Bridge disabled or missing token." };
+  }
+
+  let bytes: Uint8Array;
+  try {
+    const binary = atob(input.dataBase64);
+    bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  } catch {
+    return { ok: false, error: "Invalid base64 asset data." };
+  }
+
+  const params = new URLSearchParams({ conversation_id: input.conversationId });
+  if (input.messageExternalId) params.set("message_external_id", input.messageExternalId);
+  if (input.assetType) params.set("asset_type", input.assetType);
+  if (input.filename) params.set("filename", input.filename);
+  if (input.sourceUrl) params.set("source_url", input.sourceUrl);
+
+  const response = await fetch(
+    `http://127.0.0.1:${settings.port}/v1/ingest/asset?${params.toString()}`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": input.mimeType,
+        authorization: `Bearer ${settings.token}`,
+      },
+      body: bytes as unknown as BodyInit,
+    },
+  );
+
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    return {
+      ok: false,
+      status: response.status,
+      error: text.slice(0, 200) || `HTTP ${response.status}`,
+    };
+  }
+  return { ok: true, status: response.status };
+}
+
 async function checkHealth(): Promise<HealthResult> {
   const settings = await loadSettings();
   if (!settings.token) {
@@ -402,6 +454,48 @@ chrome.runtime.onMessage.addListener(
         return false;
       }
       forwardToVault(payload)
+        .then(sendResponse)
+        .catch((error: unknown) =>
+          sendResponse({
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      return true;
+    }
+
+    if (type === "chatistory:upload-asset") {
+      const record = message as {
+        conversationId?: unknown;
+        messageExternalId?: unknown;
+        assetType?: unknown;
+        mimeType?: unknown;
+        filename?: unknown;
+        sourceUrl?: unknown;
+        dataBase64?: unknown;
+      };
+      if (
+        typeof record.conversationId !== "string" ||
+        !record.conversationId ||
+        typeof record.dataBase64 !== "string" ||
+        !record.dataBase64
+      ) {
+        sendResponse({ ok: false, error: "Invalid asset upload request." });
+        return false;
+      }
+      uploadAssetToVault({
+        conversationId: record.conversationId,
+        messageExternalId:
+          typeof record.messageExternalId === "string" ? record.messageExternalId : undefined,
+        assetType: typeof record.assetType === "string" ? record.assetType : undefined,
+        mimeType:
+          typeof record.mimeType === "string" && record.mimeType.trim()
+            ? record.mimeType.trim()
+            : "application/octet-stream",
+        filename: typeof record.filename === "string" ? record.filename : undefined,
+        sourceUrl: typeof record.sourceUrl === "string" ? record.sourceUrl : undefined,
+        dataBase64: record.dataBase64,
+      })
         .then(sendResponse)
         .catch((error: unknown) =>
           sendResponse({

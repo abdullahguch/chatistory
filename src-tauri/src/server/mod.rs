@@ -19,7 +19,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::middleware;
 use axum::routing::{get, post};
 use axum::Router;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Semaphore};
 
 use crate::error::{ChatistoryError, Result};
 use crate::vault::VaultHandle;
@@ -28,16 +28,21 @@ pub use download::AssetDownloader;
 pub use error::{ApiError, ErrorBody};
 pub use token::{generate_token, is_valid_token, load_or_create_token};
 
+/// Callback invoked after the ingest server mutates the vault.
+pub type VaultChangedCallback = Arc<dyn Fn() + Send + Sync>;
+
 /// Preferred loopback port for the browser-extension bridge.
 pub const DEFAULT_INGEST_PORT: u16 = 47821;
 pub const DEFAULT_MAX_JSON_BYTES: usize = 32 * 1024 * 1024;
 pub const DEFAULT_MAX_ASSET_BYTES: usize = 128 * 1024 * 1024;
+const MAX_CONCURRENT_INGESTS: usize = 8;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ServerConfig {
     pub bind: SocketAddr,
     pub max_json_bytes: usize,
     pub max_asset_bytes: usize,
+    pub allow_loopback_downloads: bool,
 }
 
 impl Default for ServerConfig {
@@ -46,6 +51,7 @@ impl Default for ServerConfig {
             bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), DEFAULT_INGEST_PORT),
             max_json_bytes: DEFAULT_MAX_JSON_BYTES,
             max_asset_bytes: DEFAULT_MAX_ASSET_BYTES,
+            allow_loopback_downloads: false,
         }
     }
 }
@@ -59,7 +65,10 @@ impl ServerConfig {
     }
 
     pub fn for_testing() -> Self {
-        Self::loopback(0)
+        Self {
+            allow_loopback_downloads: true,
+            ..Self::loopback(0)
+        }
     }
 
     /// Refuse anything that is not a loopback address.
@@ -86,6 +95,16 @@ pub(crate) struct ServerState {
     pub(crate) started_at: Instant,
     pub(crate) downloader: Arc<AssetDownloader>,
     pub(crate) max_asset_bytes: usize,
+    pub(crate) ingest_permits: Arc<Semaphore>,
+    pub(crate) on_vault_changed: Option<VaultChangedCallback>,
+}
+
+impl ServerState {
+    pub(crate) fn notify_vault_changed(&self) {
+        if let Some(callback) = &self.on_vault_changed {
+            callback();
+        }
+    }
 }
 
 /// A running loopback ingest server.
@@ -108,6 +127,16 @@ impl IngestServer {
     /// Bind synchronously so startup errors surface to the desktop app, then
     /// serve on the shared Tauri async runtime.
     pub fn start(config: ServerConfig, vault: VaultHandle, token: String) -> Result<Self> {
+        Self::start_with_notifier(config, vault, token, None)
+    }
+
+    /// Start the bridge with a callback triggered after each ingest/asset write.
+    pub fn start_with_notifier(
+        config: ServerConfig,
+        vault: VaultHandle,
+        token: String,
+        on_vault_changed: Option<VaultChangedCallback>,
+    ) -> Result<Self> {
         config.validate()?;
         if !is_valid_token(&token) {
             return Err(ChatistoryError::Other(
@@ -124,13 +153,19 @@ impl IngestServer {
             .local_addr()
             .map_err(|error| ChatistoryError::io(config.bind.to_string(), error))?;
 
-        let downloader = Arc::new(AssetDownloader::new(config.max_asset_bytes)?);
+        let downloader = Arc::new(if config.allow_loopback_downloads {
+            AssetDownloader::new_for_testing(config.max_asset_bytes)?
+        } else {
+            AssetDownloader::new(config.max_asset_bytes)?
+        });
         let state = ServerState {
             vault,
             token: Arc::from(token.as_str()),
             started_at: Instant::now(),
             downloader,
             max_asset_bytes: config.max_asset_bytes,
+            ingest_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_INGESTS)),
+            on_vault_changed,
         };
         let router = build_router(state, config);
 

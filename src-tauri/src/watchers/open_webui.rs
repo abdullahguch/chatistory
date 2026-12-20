@@ -66,10 +66,13 @@ pub fn database_path(path: &Path) -> Option<PathBuf> {
 
 pub fn scan_root(vault: &Vault, root: &Path) -> AdapterScan {
     let mut scan = AdapterScan::default();
-    let db_path = root.join(DB_NAME);
-    if !db_path.is_file() {
+    let db_path = if root.join(DB_NAME).is_file() {
+        root.join(DB_NAME)
+    } else if root.join("data").join(DB_NAME).is_file() {
+        root.join("data").join(DB_NAME)
+    } else {
         return scan;
-    }
+    };
     match ingest_database(vault, &db_path, true) {
         Ok((conversations, messages)) => {
             scan.conversations = conversations;
@@ -95,9 +98,11 @@ pub fn ingest_database(vault: &Vault, db_path: &Path, only_changed: bool) -> Res
 
     for conversation in conversations {
         let key = format!(
-            "{}::{}",
+            "{}::{}::{}::{}",
+            vault.root().display(),
             db_path.display(),
-            conversation.payload.external_id
+            conversation.payload.external_id,
+            conversation.payload.messages.len()
         );
         if only_changed {
             let seen = seen_cache()
@@ -242,12 +247,30 @@ fn read_file_paths(db: &ReadOnlyDb, data_dir: &Path) -> HashMap<String, PathBuf>
 }
 
 fn resolve_upload_path(data_dir: &Path, path: &str) -> PathBuf {
+    let raw = PathBuf::from(path);
+    if raw.is_absolute() && raw.is_file() {
+        return raw;
+    }
     let normalized = path.trim_start_matches("./").trim_start_matches('/');
     let direct = data_dir.join(normalized);
     if direct.is_file() {
         return direct;
     }
-    data_dir.join("uploads").join(normalized)
+    let uploads = data_dir.join("uploads").join(normalized);
+    if uploads.is_file() {
+        return uploads;
+    }
+    if let Some(base) = raw.file_name() {
+        let by_base = data_dir.join("uploads").join(base);
+        if by_base.is_file() {
+            return by_base;
+        }
+        let nested_base = data_dir.join("data").join("uploads").join(base);
+        if nested_base.is_file() {
+            return nested_base;
+        }
+    }
+    uploads
 }
 
 struct StoredMessage {
@@ -309,7 +332,7 @@ fn read_chat_messages(db: &ReadOnlyDb) -> Result<HashMap<String, Vec<StoredMessa
         let content: Value = index_of("content")
             .and_then(|index| row.get::<_, Option<String>>(index).ok())
             .flatten()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .map(|text| serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)))
             .unwrap_or(Value::Null);
         let model: Option<String> = index_of("model_id")
             .and_then(|index| row.get::<_, Option<String>>(index).ok())
@@ -394,6 +417,25 @@ fn stored_message_from_json(value: &Value, fallback_id: &str) -> Option<StoredMe
         .and_then(Value::as_str)
         .map(str::to_string)
         .unwrap_or_else(|| fallback_id.to_string());
+    let mut files_val = object.get("files").cloned();
+    if let Some(images) = object.get("images").and_then(Value::as_array) {
+        let mut combined = match files_val.take() {
+            Some(Value::Array(arr)) => arr,
+            Some(other) => vec![other],
+            None => Vec::new(),
+        };
+        for image in images {
+            if let Some(url) = image.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                let mut entry = Map::new();
+                entry.insert("url".to_string(), Value::String(url.to_string()));
+                entry.insert("type".to_string(), Value::String("image".to_string()));
+                combined.push(Value::Object(entry));
+            }
+        }
+        if !combined.is_empty() {
+            files_val = Some(Value::Array(combined));
+        }
+    }
     Some(StoredMessage {
         id,
         parent_id: object
@@ -405,7 +447,7 @@ fn stored_message_from_json(value: &Value, fallback_id: &str) -> Option<StoredMe
             .as_str()
             .to_string(),
         content: object.get("content").cloned().unwrap_or(Value::Null),
-        files: object.get("files").cloned(),
+        files: files_val,
         model: object
             .get("model")
             .or_else(|| object.get("modelName"))
@@ -469,7 +511,7 @@ fn build_conversation(
         } else {
             rendered.text_or_placeholder("_[image]_")
         };
-        for (asset_index, content) in rendered.prepared.into_iter().enumerate() {
+        for (asset_index, content) in rendered.prepared {
             prepared.push(PreparedAsset {
                 message_index: messages.len(),
                 asset_index,
@@ -554,36 +596,42 @@ fn append_file_assets(
         let Some(entry) = entry.as_object() else {
             continue;
         };
-        let mime = entry
+        let raw_type = entry
             .get("content_type")
             .or_else(|| entry.get("type"))
             .and_then(Value::as_str)
             .unwrap_or("image/png");
-        let asset_type = AssetType::from_mime(mime);
+        let mime = if raw_type.contains('/') {
+            raw_type
+        } else if raw_type.eq_ignore_ascii_case("image") {
+            "image/png"
+        } else {
+            "application/octet-stream"
+        };
+        let asset_type = if raw_type.eq_ignore_ascii_case("image") {
+            AssetType::Image
+        } else {
+            AssetType::from_mime(mime)
+        };
 
         if let Some(url) = entry.get("url").and_then(Value::as_str) {
             if let Some((asset, prepared)) = url_asset(url, rendered.assets.len(), asset_type) {
-                rendered.assets.push(asset);
-                if let Some(prepared) = prepared {
-                    rendered.prepared.push(prepared);
-                }
+                rendered.push_asset(asset, prepared);
                 continue;
             }
         }
 
-        if let Some(id) = entry
+        let file_id = entry
             .get("id")
             .or_else(|| entry.get("file_id"))
-            .and_then(Value::as_str)
-        {
+            .or_else(|| entry.get("file").and_then(|f| f.get("id")))
+            .and_then(Value::as_str);
+        if let Some(id) = file_id {
             if let Some((asset, prepared)) = file_paths
                 .get(id)
                 .and_then(|path| local_file_asset(path, asset_type))
             {
-                rendered.assets.push(asset);
-                if let Some(prepared) = prepared {
-                    rendered.prepared.push(prepared);
-                }
+                rendered.push_asset(asset, prepared);
             }
         }
     }

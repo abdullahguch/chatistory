@@ -83,15 +83,60 @@ export function ChatThread({ detail, highlightMessageId }: ChatThreadProps) {
     setChoices({});
   }, [detail.id]);
 
+  // When jumping to a search hit inside a non-default branch, walk up its
+  // ancestors and seed `choices` so that branch is selected automatically.
+  useEffect(() => {
+    if (!highlightMessageId) return;
+    const byId = new Map(detail.messages.map((message) => [message.id, message]));
+    let cursor = byId.get(highlightMessageId);
+    if (!cursor) return;
+    const nextChoices: Record<string, string> = {};
+    const visited = new Set<string>();
+    while (cursor && !visited.has(cursor.id)) {
+      visited.add(cursor.id);
+      const parentId: string | null =
+        cursor.parentMessageId &&
+        cursor.parentMessageId !== cursor.id &&
+        tree.idSet.has(cursor.parentMessageId)
+          ? cursor.parentMessageId
+          : null;
+      nextChoices[parentId ?? "root"] = cursor.id;
+      cursor = parentId ? byId.get(parentId) : undefined;
+    }
+    setChoices((current) => ({ ...current, ...nextChoices }));
+  }, [highlightMessageId, detail.messages, tree.idSet]);
+
   // Follow the most recently chosen branch, falling back to the newest sibling
-  // at every fork. This reconstructs the complete root-to-leaf path.
+  // at every fork. Handle flat unlinked multi-root threads sequentially and keep
+  // leading childless system roots visible above the main thread.
   const path = useMemo(() => {
     const result: MessageView[] = [];
     const visited = new Set<string>();
 
-    let siblings = tree.roots;
+    if (tree.roots.length > 1) {
+      const anyRootHasChildren = tree.roots.some(
+        (root) => (tree.children.get(root.id)?.length ?? 0) > 0,
+      );
+      if (!anyRootHasChildren) {
+        return tree.roots;
+      }
+    }
+
+    let leadingEnd = 0;
+    while (
+      leadingEnd < tree.roots.length - 1 &&
+      tree.roots[leadingEnd].role === "system" &&
+      (tree.children.get(tree.roots[leadingEnd].id)?.length ?? 0) === 0
+    ) {
+      result.push(tree.roots[leadingEnd]);
+      visited.add(tree.roots[leadingEnd].id);
+      leadingEnd += 1;
+    }
+
+    let siblings = tree.roots.slice(leadingEnd);
+    let isFirstBranch = true;
     while (siblings.length > 0) {
-      const parentKey = result.length === 0 ? "root" : result[result.length - 1].id;
+      const parentKey = isFirstBranch ? "root" : result[result.length - 1].id;
       const preferred = choices[parentKey];
       const node =
         (preferred ? siblings.find((candidate) => candidate.id === preferred) : undefined) ??
@@ -99,6 +144,7 @@ export function ChatThread({ detail, highlightMessageId }: ChatThreadProps) {
       if (!node || visited.has(node.id)) break;
       visited.add(node.id);
       result.push(node);
+      isFirstBranch = false;
       siblings = tree.children.get(node.id) ?? [];
     }
 
@@ -106,13 +152,14 @@ export function ChatThread({ detail, highlightMessageId }: ChatThreadProps) {
   }, [tree, choices]);
 
   useEffect(() => {
+    if (highlightMessageId) return;
     const container = containerRef.current;
     if (!container) return;
     const frame = window.requestAnimationFrame(() => {
       container.scrollTop = container.scrollHeight;
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [detail.id]);
+  }, [detail.id, highlightMessageId]);
 
   useEffect(() => {
     if (!highlightMessageId) return;

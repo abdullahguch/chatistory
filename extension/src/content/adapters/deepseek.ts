@@ -245,7 +245,24 @@ export function normalizeConversation(
 
     const fragments = asArray(entry.fragments);
     const rendered = renderFragments(fragments, messageId);
-    if (!rendered.text && !rendered.thinking && rendered.assets.length === 0) return;
+    // Fallback for DeepSeek payloads using top-level `content`, `reasoning_content`, and `files`.
+    let text = rendered.text;
+    let thinking = rendered.thinking;
+    const assets = [...rendered.assets];
+    if (!text) {
+      text = (asString(entry.content) || asString(entry.text)).trim();
+    }
+    if (!thinking) {
+      const rawThinking = asString(entry.reasoning_content) || asString(entry.reasoningContent);
+      if (rawThinking.trim()) thinking = rawThinking.trim();
+    }
+    if (assets.length === 0) {
+      asArray(entry.files).forEach((file, fileIndex) => {
+        const asset = fileAsset(file, messageId, fileIndex);
+        if (asset) assets.push(asset);
+      });
+    }
+    if (!text && !thinking && assets.length === 0) return;
 
     const role = roleFor(entry.role, fragments);
     seenIds.add(messageId);
@@ -254,13 +271,13 @@ export function normalizeConversation(
         id: messageId,
         parent: null,
         role,
-        content: rendered.text,
-        thinking: rendered.thinking,
+        content: text,
+        thinking,
         createdAt: toMillis(
           entry.inserted_at ?? entry.insertedAt ?? entry.created_at ?? entry.createdAt,
           0,
         ),
-        assets: rendered.assets,
+        assets: dedupeAssets(assets),
       }),
       parentId: scalarId(entry.parent_id) || scalarId(entry.parentId) || null,
     });
@@ -268,15 +285,22 @@ export function normalizeConversation(
 
   if (built.length === 0) return null;
 
-  // Apply native parent links, falling back to the previous message in the log
-  // when a parent was deleted or rewritten by DeepSeek.
+  // Apply native parent links. When the payload carries a tree, preserve
+  // explicit root turns (`parent_id: null`) instead of chaining them onto `previousId`.
   const knownIds = new Set(built.map(({ message }) => message.external_message_id));
+  const hasExplicitParents = built.some(
+    ({ message, parentId }) =>
+      Boolean(parentId && parentId !== message.external_message_id && knownIds.has(parentId)),
+  );
   let previousId: string | null = null;
   const messages: IngestMessage[] = built.map(({ message, parentId }) => {
-    message.external_parent_id =
-      parentId && parentId !== message.external_message_id && knownIds.has(parentId)
-        ? parentId
-        : previousId;
+    if (parentId && parentId !== message.external_message_id && knownIds.has(parentId)) {
+      message.external_parent_id = parentId;
+    } else if (hasExplicitParents) {
+      message.external_parent_id = null;
+    } else {
+      message.external_parent_id = previousId;
+    }
     previousId = message.external_message_id;
     return message;
   });
@@ -410,14 +434,178 @@ function captureFromDom(doc: Document, location: Location): IngestConversationPa
   });
 }
 
+function parseCompletionStream(
+  bodyText: string,
+  requestBody?: string | null,
+): IngestConversationPayload | null {
+  let sessionId = "";
+  let prompt = "";
+  let parentMessageId: string | null = null;
+  let thinkingMode = false;
+
+  if (requestBody) {
+    const req = tryParseJson(requestBody);
+    if (isRecord(req)) {
+      sessionId = asString(req.chat_session_id) || sessionId;
+      prompt = asString(req.prompt).trim();
+      parentMessageId = scalarId(req.parent_message_id) || null;
+      thinkingMode = req.thinking_enabled === true;
+    }
+  }
+
+  let responseMessageId = "";
+  let responseText = "";
+  let thinkingText = "";
+  let currentPath = thinkingMode ? "response/thinking_content" : "response/content";
+
+  for (const rawLine of bodyText.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed.startsWith("data:")) continue;
+    const dataStr = trimmed.slice(5).trim();
+    if (!dataStr || dataStr === "[DONE]") continue;
+    const parsed = tryParseJson(dataStr);
+    if (!isRecord(parsed)) continue;
+
+    if (!sessionId && asString(parsed.chat_session_id)) {
+      sessionId = asString(parsed.chat_session_id);
+    }
+    if (typeof parsed.response_message_id === "number" || typeof parsed.response_message_id === "string") {
+      responseMessageId = scalarId(parsed.response_message_id);
+    }
+    if (typeof parsed.p === "string") currentPath = parsed.p;
+
+    // DeepSeek SSE emits `{ v: "token" }` deltas with path `p` switching between
+    // `thinking_content` and `content`, or JSON patches in `v` array.
+    if (typeof parsed.v === "string") {
+      if (currentPath.includes("thinking")) thinkingText += parsed.v;
+      else responseText += parsed.v;
+    } else if (isRecord(parsed.v) && isRecord(parsed.v.response)) {
+      const resp = parsed.v.response;
+      responseMessageId = scalarId(resp.message_id) || responseMessageId;
+      const frags = asArray(resp.fragments);
+      if (frags.length > 0) {
+        const rendered = renderFragments(frags, responseMessageId || "ds-resp");
+        if (rendered.text) responseText = rendered.text;
+        if (rendered.thinking) thinkingText = rendered.thinking;
+      }
+    } else if (Array.isArray(parsed.v)) {
+      for (const patch of parsed.v) {
+        if (!isRecord(patch)) continue;
+        const p = asString(patch.p);
+        if (p === "fragments" && Array.isArray(patch.v)) {
+          const rendered = renderFragments(patch.v, responseMessageId || "ds-resp");
+          if (rendered.text) responseText = rendered.text;
+          if (rendered.thinking) thinkingText = rendered.thinking;
+        } else if (typeof patch.v === "string") {
+          if (p.includes("thinking")) thinkingText += patch.v;
+          else if (p.includes("content")) responseText += patch.v;
+        }
+      }
+    }
+    if (typeof parsed.content === "string") responseText += parsed.content;
+    if (typeof parsed.reasoning_content === "string") thinkingText += parsed.reasoning_content;
+  }
+
+  if (!sessionId || (!prompt && !responseText.trim() && !thinkingText.trim())) {
+    return null;
+  }
+
+  const now = Date.now();
+  const messages: IngestMessage[] = [];
+  let prevParent = parentMessageId;
+  if (prompt) {
+    const userId = `prompt-${hashString(`${sessionId}:${prompt}`)}`;
+    messages.push(
+      makeMessage({
+        id: userId,
+        parent: prevParent,
+        role: "user",
+        content: prompt,
+        createdAt: now,
+      }),
+    );
+    prevParent = userId;
+  }
+  if (responseText.trim() || thinkingText.trim()) {
+    const id = responseMessageId || `response-${hashString(`${sessionId}:${prompt}:${responseText.slice(0, 64)}`)}`;
+    messages.push(
+      makeMessage({
+        id,
+        parent: prevParent,
+        role: "assistant",
+        content: responseText.trim(),
+        thinking: thinkingText.trim() || null,
+        createdAt: now + 1,
+      }),
+    );
+  }
+
+  return finalizePayload({
+    platform: "deepseek",
+    externalId: sessionId,
+    title: "",
+    createdAt: now,
+    updatedAt: now + 1,
+    messages,
+    metadata: {
+      capturedVia: "browser_extension",
+      source: "stream",
+    },
+  });
+}
+
+export async function fetchDeepSeekConversationByUrl(
+  rawUrl: string,
+): Promise<IngestConversationPayload | null> {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  const match = url.pathname.match(/\/a\/chat\/s\/([^/?#]+)/);
+  const sessionId = match?.[1];
+  if (!sessionId) return null;
+
+  try {
+    const res = await fetch(
+      `${url.origin}/api/v0/chat/history_messages?chat_session_id=${encodeURIComponent(sessionId)}`,
+      { credentials: "include", headers: { accept: "application/json" } },
+    );
+    if (!res.ok) return null;
+    const data: unknown = await res.json();
+    const payload = normalizeConversation(data, sessionId);
+    if (payload) {
+      payload.replace_messages = true;
+      if (payload.metadata && typeof payload.metadata === "object") {
+        (payload.metadata as Record<string, unknown>).source = "history_api";
+      }
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
 export const deepseekAdapter: Adapter = {
   platform: "deepseek",
   matchesNetwork(url, method) {
     const upper = method.toUpperCase();
     if (upper !== "GET" && upper !== "POST") return false;
-    return /^\/api\/v0\/chat\/history_messages\/?$/.test(url.pathname);
+    return (
+      /^\/api\/v0\/chat\/history_messages\/?$/.test(url.pathname) ||
+      /^\/api\/v0\/chat\/completion\/?$/.test(url.pathname)
+    );
   },
-  parseNetwork(url, bodyText, _contentType) {
+  parseNetwork(url, bodyText, contentType, requestBody) {
+    if (
+      /\/completion\/?$/.test(url.pathname) ||
+      /event-stream/i.test(contentType) ||
+      bodyText.trimStart().startsWith("data:")
+    ) {
+      const payload = parseCompletionStream(bodyText, requestBody);
+      return payload ? [payload] : [];
+    }
     const parsed = tryParseJson(bodyText.trim());
     if (parsed === undefined) return [];
     const fallbackId = url.searchParams.get("chat_session_id") ?? undefined;
@@ -429,4 +617,5 @@ export const deepseekAdapter: Adapter = {
     }
   },
   captureFromDom,
+  fetchConversationByUrl: fetchDeepSeekConversationByUrl,
 };

@@ -233,16 +233,19 @@ fn parse_history(contents: &str) -> ParsedHistory {
 
         if !in_fence {
             if let Some(rest) = trimmed.strip_prefix("# aider chat started at") {
-                created_at = parse_aider_timestamp(rest.trim());
+                if created_at.is_none() {
+                    created_at = parse_aider_timestamp(rest.trim());
+                }
                 previous_line_blank = true;
                 index += 1;
                 continue;
             }
 
+            // Real Aider `.aider.chat.history.md` marks User prompts with `#### `.
             if let Some(rest) = trimmed.strip_prefix("####") {
                 let rest = rest.trim_start();
                 flush(&mut messages, role, &mut buffer);
-                role = Some(MessageRole::Assistant);
+                role = Some(MessageRole::User);
                 if !rest.is_empty() {
                     buffer.push(rest.to_string());
                 }
@@ -251,28 +254,52 @@ fn parse_history(contents: &str) -> ParsedHistory {
                 continue;
             }
 
-            // Aider prefixes user prompts with `> `. A prompt starts at a
-            // paragraph boundary and is followed by another prompt line or a
-            // `####` answer; anything else is a Markdown blockquote inside the
-            // assistant's answer.
+            // Aider prefixes CLI/tool status lines with `> ` at paragraph boundaries.
+            // Inside an assistant message, a blockquote is kept as part of the answer.
             if let Some(rest) = trimmed.strip_prefix('>') {
                 let rest = rest.strip_prefix(' ').unwrap_or(rest);
-                let boundary = role != Some(MessageRole::User)
-                    && previous_line_blank
-                    && followed_by_turn_marker(&lines, index + 1);
-                if boundary {
+                if role == Some(MessageRole::Tool) {
+                    buffer.push(rest.to_string());
+                    previous_line_blank = false;
+                    index += 1;
+                    continue;
+                }
+                let is_cli_banner = rest.trim().starts_with("Tokens:")
+                    || rest.trim().starts_with("Applied edit to ")
+                    || rest.trim().starts_with("Added ")
+                    || rest.trim().starts_with("Removed ")
+                    || rest.trim().starts_with("Commit ")
+                    || rest.trim().starts_with("Aider v")
+                    || rest.trim().starts_with("Model:")
+                    || rest.trim().starts_with("Git repo:")
+                    || rest.trim().starts_with("Repo-map:")
+                    || (role.is_none() && previous_line_blank);
+                if is_cli_banner && !rest.trim().is_empty() {
                     flush(&mut messages, role, &mut buffer);
-                    role = Some(MessageRole::User);
+                    role = Some(MessageRole::Tool);
                     buffer.push(rest.to_string());
-                } else if role == Some(MessageRole::User) {
-                    // Continuation line of a multi-line prompt.
-                    buffer.push(rest.to_string());
+                } else if role == Some(MessageRole::Assistant) {
+                    buffer.push(line.to_string());
+                } else if role == Some(MessageRole::User) && previous_line_blank {
+                    flush(&mut messages, role, &mut buffer);
+                    role = Some(MessageRole::Assistant);
+                    buffer.push(line.to_string());
                 } else {
                     buffer.push(line.to_string());
                 }
                 previous_line_blank = false;
                 index += 1;
                 continue;
+            }
+
+            // Unprefixed text after a user prompt or tool status banner is the
+            // assistant's response in real Aider logs.
+            if !trimmed.is_empty()
+                && previous_line_blank
+                && matches!(role, Some(MessageRole::User) | Some(MessageRole::Tool))
+            {
+                flush(&mut messages, role, &mut buffer);
+                role = Some(MessageRole::Assistant);
             }
         }
 
@@ -288,19 +315,6 @@ fn parse_history(contents: &str) -> ParsedHistory {
     }
 }
 
-/// Whether the next non-blank line starts a new turn (`####` answer or `>`
-/// prompt). A prompt at the end of the file also counts.
-fn followed_by_turn_marker(lines: &[&str], from: usize) -> bool {
-    for line in lines.iter().skip(from) {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        return trimmed.starts_with("####") || trimmed.starts_with('>');
-    }
-    true
-}
-
 fn flush(
     messages: &mut Vec<(MessageRole, String)>,
     role: Option<MessageRole>,
@@ -311,7 +325,7 @@ fn flush(
     if text.is_empty() {
         return;
     }
-    messages.push((role.unwrap_or(MessageRole::User), text));
+    messages.push((role.unwrap_or(MessageRole::Assistant), text));
 }
 
 /// Parse aider's `YYYY-MM-DD HH:MM:SS` header (local time, no zone).
@@ -329,36 +343,58 @@ mod tests {
         let history = "\
 # aider chat started at 2025-01-02 10:00:00
 
-> Add a date parser
-> with tests please
+> Aider v0.80.0
+> Model: claude-3-7-sonnet
 
-#### Here is a parser:
+#### Add a date parser
+with tests please
+
+Here is a parser:
 ```python
 def parse(value):
     return value
 ```
 
-> Now rename it
+> Tokens: 100 sent, 50 received.
 
-#### Renamed.
+# aider chat started at 2025-01-03 11:00:00
+
+#### Now rename it
+
+Renamed.
 ";
         let parsed = parse_history(history);
-        assert!(parsed.created_at.is_some());
-        assert_eq!(parsed.messages.len(), 4);
-        assert_eq!(parsed.messages[0].0, MessageRole::User);
-        assert_eq!(parsed.messages[0].1, "Add a date parser\nwith tests please");
-        assert_eq!(parsed.messages[1].0, MessageRole::Assistant);
-        assert!(parsed.messages[1].1.contains("def parse"));
-        assert_eq!(parsed.messages[2].0, MessageRole::User);
-        assert_eq!(parsed.messages[3].0, MessageRole::Assistant);
+        assert_eq!(parsed.created_at, Some(1_735_812_000_000));
+        let user_msgs: Vec<_> = parsed
+            .messages
+            .iter()
+            .filter(|(role, _)| *role == MessageRole::User)
+            .collect();
+        let assistant_msgs: Vec<_> = parsed
+            .messages
+            .iter()
+            .filter(|(role, _)| *role == MessageRole::Assistant)
+            .collect();
+        let tool_msgs: Vec<_> = parsed
+            .messages
+            .iter()
+            .filter(|(role, _)| *role == MessageRole::Tool)
+            .collect();
+        assert_eq!(user_msgs.len(), 2);
+        assert_eq!(user_msgs[0].1, "Add a date parser\nwith tests please");
+        assert_eq!(user_msgs[1].1, "Now rename it");
+        assert_eq!(assistant_msgs.len(), 2);
+        assert!(assistant_msgs[0].1.contains("def parse"));
+        assert_eq!(assistant_msgs[1].1, "Renamed.");
+        assert_eq!(tool_msgs.len(), 2);
     }
 
     #[test]
     fn keeps_blockquotes_inside_assistant_answers() {
         let history = "\
-> Quote please
+#### Quote please
 
-#### A quote:
+A quote:
 
 > this is quoted in the answer
 
@@ -366,6 +402,7 @@ Done.
 ";
         let parsed = parse_history(history);
         assert_eq!(parsed.messages.len(), 2);
+        assert_eq!(parsed.messages[0].0, MessageRole::User);
         assert_eq!(parsed.messages[1].0, MessageRole::Assistant);
         assert!(parsed.messages[1].1.contains("> this is quoted"));
     }
@@ -373,9 +410,9 @@ Done.
     #[test]
     fn ignores_heading_markers_inside_code_fences() {
         let history = "\
-> Write markdown
+#### Write markdown
 
-#### Sure:
+Sure:
 
 ```md
 #### not a new turn

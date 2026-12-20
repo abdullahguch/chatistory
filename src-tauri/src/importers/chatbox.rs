@@ -116,12 +116,13 @@ fn import_file(path: &Path, vault: &Vault, report: &mut ImportReport) -> Result<
         .unwrap_or("chatbox-session");
 
     for (index, session) in sessions.iter().enumerate() {
-        let Some(payload) = build_payload(session.as_object(), fallback_id, index, path) else {
+        let Some((payload, prepared)) = build_payload(session.as_object(), fallback_id, index, path)
+        else {
             report.skipped += 1;
             continue;
         };
         report.conversations_seen += 1;
-        if let Err(error) = ingest_payload(vault, &payload, &[], report) {
+        if let Err(error) = ingest_payload(vault, &payload, &prepared, report) {
             report.skipped += 1;
             report.record_error(format!("{}: {error}", payload.external_id));
         }
@@ -137,9 +138,11 @@ fn collect_sessions(value: &Value, out: &mut Vec<Value>) {
             }
         }
         Value::Object(object) => {
-            if let Some(sessions) = object.get("sessions").and_then(Value::as_array) {
-                out.extend(sessions.iter().cloned());
-                return;
+            for key in ["sessions", "chat-sessions"] {
+                if let Some(sessions) = object.get(key).and_then(Value::as_array) {
+                    out.extend(sessions.iter().cloned());
+                    return;
+                }
             }
             if object.get("messages").and_then(Value::as_array).is_some() {
                 out.push(value.clone());
@@ -154,7 +157,7 @@ fn build_payload(
     fallback_id: &str,
     index: usize,
     path: &Path,
-) -> Option<IngestConversationPayload> {
+) -> Option<(IngestConversationPayload, Vec<crate::ingest::PreparedAsset>)> {
     let session = session?;
     let raw_messages = session.get("messages").and_then(Value::as_array)?;
     if raw_messages.is_empty() {
@@ -171,6 +174,7 @@ fn build_payload(
         .unwrap_or_else(now_millis);
 
     let mut messages: Vec<IngestMessage> = Vec::new();
+    let mut prepared: Vec<crate::ingest::PreparedAsset> = Vec::new();
     let mut previous: Option<String> = None;
     let mut model = string_field(session, &["model", "modelId"]);
 
@@ -180,11 +184,15 @@ fn build_payload(
         };
         let rendered = render_content(
             message
-                .get("content")
+                .get("contentParts")
+                .or_else(|| message.get("content"))
                 .or_else(|| message.get("text"))
                 .or_else(|| message.get("parts")),
         );
-        if rendered.is_empty() {
+        let thinking = rendered.thinking.clone().or_else(|| {
+            string_field(message, &["reasoningContent", "reasoning_content", "thinking"])
+        });
+        if rendered.text.trim().is_empty() && thinking.is_none() && rendered.assets.is_empty() {
             continue;
         }
 
@@ -205,6 +213,16 @@ fn build_payload(
             model = string_field(message, &["model", "modelId", "model_id"]);
         }
 
+        let content_markdown = rendered.text_or_placeholder("_[attachment]_");
+        let target_msg_index = messages.len();
+        for (asset_index, content) in rendered.prepared {
+            prepared.push(crate::ingest::PreparedAsset {
+                message_index: target_msg_index,
+                asset_index,
+                content,
+            });
+        }
+
         messages.push(IngestMessage {
             external_message_id: id.clone(),
             external_parent_id: previous.clone(),
@@ -214,8 +232,8 @@ fn build_payload(
                     .and_then(Value::as_str)
                     .unwrap_or("user"),
             ),
-            content_markdown: rendered.text_or_placeholder("_[attachment]_"),
-            thinking_markdown: rendered.thinking,
+            content_markdown,
+            thinking_markdown: thinking,
             model_slug: None,
             created_at: created,
             assets: rendered.assets,
@@ -256,20 +274,23 @@ fn build_payload(
         metadata.insert("source".into(), Value::from(source));
     }
 
-    Some(IngestConversationPayload {
-        schema_version: 1,
-        platform: Platform::Chatbox,
-        source_type: SourceType::BulkImport,
-        external_id,
-        title,
-        model_slug: model,
-        workspace_path: None,
-        created_at,
-        updated_at,
-        metadata,
-        messages,
-        replace_messages: false,
-    })
+    Some((
+        IngestConversationPayload {
+            schema_version: 1,
+            platform: Platform::Chatbox,
+            source_type: SourceType::BulkImport,
+            external_id,
+            title,
+            model_slug: model,
+            workspace_path: None,
+            created_at,
+            updated_at,
+            metadata,
+            messages,
+            replace_messages: false,
+        },
+        prepared,
+    ))
 }
 
 fn string_field(object: &Map<String, Value>, keys: &[&str]) -> Option<String> {

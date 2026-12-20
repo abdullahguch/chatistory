@@ -288,9 +288,21 @@ interface ParsedGeminiTurn {
   candidates: Array<{
     rcid: string;
     text: string;
+    thinking: string;
     assets: IngestAssetRef[];
     model: string | null;
   }>;
+}
+
+function candidateThinking(block: unknown): string {
+  if (!Array.isArray(block)) return "";
+  const raw = block[37];
+  if (typeof raw === "string") return cleanGeminiText(raw);
+  if (Array.isArray(raw)) {
+    const joined = joinTextChunks(raw);
+    return cleanGeminiText(joined);
+  }
+  return "";
 }
 
 function parseHistoryTurn(turn: unknown, index: number): ParsedGeminiTurn | null {
@@ -308,9 +320,10 @@ function parseHistoryTurn(turn: unknown, index: number): ParsedGeminiTurn | null
     const rcid = typeof block[0] === "string" ? block[0] : "";
     const blockModel = typeof block[21] === "string" && block[21].trim() ? block[21].trim() : null;
     const text = candidateText(block);
+    const thinking = candidateThinking(block);
     const assets = imageAssets(block);
-    if (!text && assets.length === 0) continue;
-    candidates.push({ rcid, text, assets, model: blockModel ?? turnModel });
+    if (!text && !thinking && assets.length === 0) continue;
+    candidates.push({ rcid, text, thinking, assets, model: blockModel ?? turnModel });
   }
 
   if (!userText && userAssets.length === 0 && candidates.length === 0) return null;
@@ -423,6 +436,7 @@ export function normalizeGeminiHistory(
             parent: assistantParent,
             role: "assistant",
             content: candidate.text,
+            thinking: candidate.thinking || null,
             model: candidate.model,
             createdAt: ts + 1 + candidateIndex,
             assets: candidate.assets,
@@ -730,7 +744,10 @@ export function normalizeGeminiStream(
   }
 
   if (!conversationId) {
-    const pathMatch = url?.pathname.match(/\/app\/([^/?#]+)/);
+    const pagePath =
+      typeof window !== "undefined" && window.location ? window.location.pathname : "";
+    const pathMatch = (url?.pathname || "").match(/\/app\/([^/?#]+)/) ??
+      pagePath.match(/\/app\/([^/?#]+)/);
     if (pathMatch?.[1]) {
       conversationId = pathMatch[1].startsWith("c_") ? pathMatch[1] : `c_${pathMatch[1]}`;
     }
@@ -973,7 +990,9 @@ function captureFromDom(doc: Document, location: Location): IngestConversationPa
 
   const pathMatch = location.pathname.match(/\/app\/([^/?#]+)/);
   const externalId = pathMatch
-    ? pathMatch[1]
+    ? pathMatch[1].startsWith("c_")
+      ? pathMatch[1]
+      : `c_${pathMatch[1]}`
     : domConversationId(location, doc.title || "gemini");
   const title = sanitizeDocumentTitle(doc.title, [/\s*[-|·]\s*Gemini\s*$/i]);
 
@@ -1065,30 +1084,58 @@ export function buildGeminiApiEnv(
   loc?: Location | null,
   perf?: Performance | null,
 ): GeminiApiEnv {
-  const html = doc?.documentElement?.innerHTML ?? "";
+  // Prefer `window.WIZ_global_data` or script contents instead of serializing
+  // the entire `document.documentElement.innerHTML`.
   let at = "";
-  const atMatch = html.match(/"SNlM0e":"((?:[^"\\]|\\.)*)"/);
-  if (atMatch?.[1]) {
-    try {
-      at = JSON.parse(`"${atMatch[1]}"`) as string;
-    } catch {
-      at = atMatch[1];
+  let bl = "";
+  let sid = "";
+  const win = doc?.defaultView as unknown as { WIZ_global_data?: Record<string, unknown> } | null;
+  const wiz = win?.WIZ_global_data;
+  if (wiz && typeof wiz === "object") {
+    if (typeof wiz.SNlM0e === "string") at = wiz.SNlM0e;
+    if (typeof wiz.cfb2h === "string") bl = wiz.cfb2h;
+    if (typeof wiz.FdrFJe === "string") sid = wiz.FdrFJe;
+  }
+
+  let scriptText = "";
+  if ((!at || !bl || !sid) && doc) {
+    const scripts = doc.scripts ?? doc.querySelectorAll?.("script") ?? [];
+    for (let i = 0; i < scripts.length; i += 1) {
+      const text = scripts[i]?.textContent ?? "";
+      if (text && (text.includes("SNlM0e") || text.includes("cfb2h") || text.includes("FdrFJe"))) {
+        scriptText += text + "\n";
+      }
+    }
+    if (!scriptText && doc.documentElement?.innerHTML) {
+      // Minimal test doubles may expose `innerHTML` without `scripts`.
+      scriptText = doc.documentElement.innerHTML;
     }
   }
-  if (!at) {
-    const fallback = html.match(/[A-Za-z0-9_-]{20,}:\d{13}/);
+
+  if (!at && scriptText) {
+    const atMatch = scriptText.match(/"SNlM0e":"((?:[^"\\]|\\.)*)"/);
+    if (atMatch?.[1]) {
+      try {
+        at = JSON.parse(`"${atMatch[1]}"`) as string;
+      } catch {
+        at = atMatch[1];
+      }
+    }
+  }
+  if (!at && scriptText) {
+    const fallback = scriptText.match(/[A-Za-z0-9_-]{20,}:\d{13}/);
     if (fallback) at = fallback[0];
   }
 
   const observed = observedGeminiTraffic(perf);
-  let bl = observed.bl;
-  let sid = observed.sid;
-  if (!bl) {
-    const match = html.match(/"cfb2h":"([^"]+)"/);
+  if (!bl) bl = observed.bl;
+  if (!sid) sid = observed.sid;
+  if (!bl && scriptText) {
+    const match = scriptText.match(/"cfb2h":"([^"]+)"/);
     if (match?.[1]) bl = match[1];
   }
-  if (!sid) {
-    const match = html.match(/"FdrFJe":"(-?\d+)"/);
+  if (!sid && scriptText) {
+    const match = scriptText.match(/"FdrFJe":"(-?\d+)"/);
     if (match?.[1]) sid = match[1];
   }
 
@@ -1348,15 +1395,39 @@ export async function fetchGeminiConversationPayload(
   const doFetch: FetchLike =
     options.fetchImpl ?? ((input, init) => fetch(input, init));
   const sourcePath = `/app/${cid.replace(/^c_/, "")}`;
-  const data = await geminiRpc(
-    "hNvQHb",
-    [cid, options.maxTurns ?? 1000, null, 1, [0], [4], null, 1],
-    sourcePath,
-    env,
-    doFetch,
-    options,
-  ).catch(() => null);
-  if (!data) return null;
+  const allTurns: unknown[] = [];
+  let cursor: string | null = null;
+  let truncated = false;
+  const pageSize = options.maxTurns ?? 1000;
+
+  for (let page = 0; page < 50; page += 1) {
+    const data: unknown = await geminiRpc(
+      "hNvQHb",
+      [cid, pageSize, cursor, 1, [0], [4], null, 1],
+      sourcePath,
+      env,
+      doFetch,
+      options,
+    ).catch(() => null);
+    if (!Array.isArray(data)) {
+      if (page === 0) return null;
+      truncated = true;
+      break;
+    }
+    const turns = Array.isArray(data[0]) ? data[0] : [];
+    if (turns.length === 0) break;
+    allTurns.push(...turns);
+    const nextCursor: string | null =
+      typeof data[1] === "string" && data[1].length > 0 ? data[1] : null;
+    if (!nextCursor || nextCursor === cursor) {
+      truncated = false;
+      break;
+    }
+    cursor = nextCursor;
+    truncated = page === 49;
+  }
+  if (allTurns.length === 0) return null;
+  const mergedData = [allTurns, truncated ? cursor : null];
 
   let title = options.title ?? takeCachedGeminiTitle(cid);
   if (!title && typeof window !== "undefined" && window.location) {
@@ -1368,7 +1439,7 @@ export async function fetchGeminiConversationPayload(
       if (pageTitle && pageTitle.toLowerCase() !== "gemini") title = pageTitle;
     }
   }
-  return normalizeGeminiHistory(data, {
+  return normalizeGeminiHistory(mergedData, {
     externalId: cid,
     url: url.href,
     title,

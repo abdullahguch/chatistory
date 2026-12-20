@@ -28,23 +28,7 @@ pub(super) fn list(
     let offset = offset as i64;
 
     database.with_connection(|conn| {
-        let mut statement = conn.prepare(
-            "SELECT
-                c.id,
-                c.platform,
-                c.source_type,
-                c.external_id,
-                c.title,
-                c.model_slug,
-                c.updated_at,
-                (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count
-             FROM conversations c
-             WHERE (?3 IS NULL OR c.platform = ?3)
-             ORDER BY c.updated_at DESC, c.id DESC
-             LIMIT ?1 OFFSET ?2",
-        )?;
-
-        let rows = statement.query_map(params![limit, offset, platform], |row| {
+        let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<ConversationSummary> {
             Ok(ConversationSummary {
                 id: row.get(0)?,
                 platform: row.get(1)?,
@@ -55,11 +39,48 @@ pub(super) fn list(
                 updated_at: row.get(6)?,
                 message_count: row.get(7)?,
             })
-        })?;
+        };
 
         let mut conversations = Vec::new();
-        for row in rows {
-            conversations.push(row?);
+        if let Some(platform) = platform {
+            let mut statement = conn.prepare(
+                "SELECT
+                    c.id,
+                    c.platform,
+                    c.source_type,
+                    c.external_id,
+                    c.title,
+                    c.model_slug,
+                    c.updated_at,
+                    (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count
+                 FROM conversations c
+                 WHERE c.platform = ?3
+                 ORDER BY c.updated_at DESC, c.id DESC
+                 LIMIT ?1 OFFSET ?2",
+            )?;
+            let rows = statement.query_map(params![limit, offset, platform], map_row)?;
+            for row in rows {
+                conversations.push(row?);
+            }
+        } else {
+            let mut statement = conn.prepare(
+                "SELECT
+                    c.id,
+                    c.platform,
+                    c.source_type,
+                    c.external_id,
+                    c.title,
+                    c.model_slug,
+                    c.updated_at,
+                    (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count
+                 FROM conversations c
+                 ORDER BY c.updated_at DESC, c.id DESC
+                 LIMIT ?1 OFFSET ?2",
+            )?;
+            let rows = statement.query_map(params![limit, offset], map_row)?;
+            for row in rows {
+                conversations.push(row?);
+            }
         }
 
         Ok(conversations)

@@ -12,10 +12,13 @@ import {
   normalizeRole,
 } from "./util";
 import {
+  buildTurnPayload,
   captureDomConversation,
   cleanTitle,
+  extractPromptText,
   finalizeWebPayload,
   renderContent,
+  requestRecord,
   toEpochMillis,
   tryParseJson,
 } from "./web";
@@ -238,17 +241,160 @@ function captureFromDom(
   });
 }
 
+function normalizeVercelAiStream(
+  bodyText: string,
+  url: URL,
+  requestBody?: string | null,
+): IngestConversationPayload | null {
+  let text = "";
+  let thinking = "";
+  let chatId = "";
+  let model = "";
+
+  for (const rawLine of bodyText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const colon = line.indexOf(":");
+    if (colon <= 0 || colon > 3) continue;
+    const prefix = line.slice(0, colon);
+    const payload = line.slice(colon + 1);
+    const parsed = tryParseJson(payload);
+    if (parsed === undefined) continue;
+    if (prefix === "0" && typeof parsed === "string") {
+      text += parsed;
+    } else if (prefix === "g" && typeof parsed === "string") {
+      thinking += parsed;
+    } else if (prefix === "2" || prefix === "8") {
+      for (const item of asArray(parsed)) {
+        if (!isRecord(item)) continue;
+        chatId =
+          asString(item.chatId) ||
+          asString(item.conversationId) ||
+          asString(item.conversation_id) ||
+          chatId;
+        model = asString(item.model) || model;
+      }
+    }
+  }
+
+  if (!text.trim() && !thinking.trim()) return null;
+  const req = requestRecord(requestBody);
+  const externalId =
+    chatId ||
+    asString(req.chatId) ||
+    asString(req.conversationId) ||
+    asString(req.chat_id) ||
+    url.searchParams.get("chatId") ||
+    url.pathname.match(/\/chat\/([^/?#]+)/)?.[1] ||
+    `web-mistral-${Date.now()}`;
+
+  return buildTurnPayload({
+    platform: "mistral",
+    externalId,
+    prompt: extractPromptText(requestBody),
+    answer: text,
+    thinking: thinking || undefined,
+    modelSlug: model || asString(req.model) || null,
+    metadata: { source: "mistral" },
+  });
+}
+
+function unwrapTrpc(parsed: unknown): unknown[] {
+  const candidates = Array.isArray(parsed) ? parsed : [parsed];
+  const results: unknown[] = [];
+  for (const item of candidates) {
+    if (!isRecord(item)) continue;
+    const result = isRecord(item.result) ? item.result : null;
+    const data = result && isRecord(result.data) ? result.data : null;
+    if (data && "json" in data) {
+      results.push(data.json);
+    } else if (data) {
+      results.push(data);
+    } else {
+      results.push(item);
+    }
+  }
+  return results;
+}
+
+function extractRscPayloads(bodyText: string, fallbackId?: string): IngestConversationPayload[] {
+  const payloads: IngestConversationPayload[] = [];
+  const seen = new Set<string>();
+  for (const rawLine of bodyText.split(/\r?\n/)) {
+    const match = rawLine.match(/^[0-9a-f]+:([\[{].*)$/i);
+    if (!match) continue;
+    const parsed = tryParseJson(match[1]);
+    if (parsed === undefined) continue;
+    const queue: unknown[] = [parsed];
+    while (queue.length > 0) {
+      const current = queue.shift();
+      if (!current) continue;
+      if (isRecord(current)) {
+        const normalized = normalizeConversation(current, fallbackId);
+        if (normalized && !seen.has(normalized.external_id)) {
+          seen.add(normalized.external_id);
+          payloads.push(normalized);
+          continue;
+        }
+        for (const value of Object.values(current)) {
+          if (isRecord(value) || Array.isArray(value)) queue.push(value);
+        }
+      } else if (Array.isArray(current)) {
+        for (const item of current) {
+          if (isRecord(item) || Array.isArray(item)) queue.push(item);
+        }
+      }
+    }
+  }
+  return payloads;
+}
+
 export const mistralAdapter: Adapter = {
   platform: "mistral",
   matchesNetwork(url, method) {
-    if (method.toUpperCase() !== "GET") return false;
-    return /^\/api\/conversations\/[^/]+(?:\/(?:messages|chat))?\/?$/.test(url.pathname);
+    const upper = method.toUpperCase();
+    if (upper === "GET") {
+      if (/^\/api\/conversations\/[^/]+(?:\/(?:messages|chat))?\/?$/.test(url.pathname)) {
+        return true;
+      }
+      if (/^\/api\/trpc\//.test(url.pathname) && /(chat|conversation|message)/i.test(url.pathname)) {
+        return true;
+      }
+      if (/^\/chat\/[^/?#]+\/?$/.test(url.pathname) && url.searchParams.has("_rsc")) {
+        return true;
+      }
+      return false;
+    }
+    if (upper === "POST") {
+      if (/^\/api\/(?:v1\/)?chat\/?$/.test(url.pathname)) return true;
+      if (/^\/api\/trpc\//.test(url.pathname) && /(chat|conversation|message)/i.test(url.pathname)) {
+        return true;
+      }
+      return false;
+    }
+    return false;
   },
-  parseNetwork(url, bodyText) {
-    const parsed = tryParseJson(bodyText.trim());
-    if (parsed === undefined) return [];
-    const match = url.pathname.match(/\/api\/conversations\/([^/?#]+)/);
+  parseNetwork(url, bodyText, _contentType, requestBody) {
     try {
+      if (/^\/api\/(?:v1\/)?chat\/?$/.test(url.pathname)) {
+        const streamed = normalizeVercelAiStream(bodyText, url, requestBody);
+        if (streamed) return [streamed];
+      }
+      if (url.searchParams.has("_rsc") && /^\/chat\/([^/?#]+)/.test(url.pathname)) {
+        const match = url.pathname.match(/\/chat\/([^/?#]+)/);
+        return extractRscPayloads(bodyText, match?.[1]);
+      }
+      const parsed = tryParseJson(bodyText.trim());
+      if (parsed === undefined) return [];
+      if (/^\/api\/trpc\//.test(url.pathname)) {
+        const payloads: IngestConversationPayload[] = [];
+        for (const unwrapped of unwrapTrpc(parsed)) {
+          const payload = normalizeConversation(unwrapped);
+          if (payload) payloads.push(payload);
+        }
+        return payloads;
+      }
+      const match = url.pathname.match(/\/api\/conversations\/([^/?#]+)/);
       const payload = normalizeConversation(parsed, match?.[1]);
       return payload ? [payload] : [];
     } catch {

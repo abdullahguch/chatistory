@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Serialize;
 
 use crate::error::{ChatistoryError, Result};
@@ -16,7 +16,9 @@ use crate::error::{ChatistoryError, Result};
 pub use conversations::ConversationSummary;
 pub use migrations::{MigrationReport, LATEST_SCHEMA_VERSION};
 pub use reader::{AssetView, ConversationDetail, MessageView};
-pub use search::{build_match_query, SearchHit, SearchOptions};
+pub use search::{
+    build_match_query, SearchHit, SearchOptions, SNIPPET_MARK_END, SNIPPET_MARK_START,
+};
 
 /// A single SQLite connection guarded by a mutex. Ingestion is single-writer by
 /// design (one desktop app owns the vault), which keeps FTS triggers and tree
@@ -110,7 +112,7 @@ impl Database {
         operation: impl FnOnce(&Transaction<'_>) -> Result<T>,
     ) -> Result<T> {
         let mut guard = self.lock()?;
-        let transaction = guard.transaction()?;
+        let transaction = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         match operation(&transaction) {
             Ok(value) => {
@@ -187,28 +189,59 @@ impl Database {
         }
 
         let guard = self.lock()?;
-        let _: (i64, i64, i64) = guard.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })?;
+        for attempt in 0..=3 {
+            let (busy, _log, _checkpointed): (i64, i64, i64) =
+                guard.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?;
+            if busy == 0 {
+                return Ok(());
+            }
+            if attempt < 3 {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
 
-        Ok(())
+        Err(ChatistoryError::Other(
+            "database WAL checkpoint is busy; close other readers and retry".to_string(),
+        ))
     }
 
     /// Inspect a vault database without modifying it (used by validation).
     pub fn inspect(path: impl AsRef<Path>) -> Result<DbInspection> {
         let path = path.as_ref();
-        let conn = Connection::open_with_flags(
+        let direct = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        conn.busy_timeout(Duration::from_secs(5))?;
+        )
+        .ok()
+        .filter(|conn| {
+            let _ = conn.busy_timeout(Duration::from_secs(5));
+            conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .is_ok()
+        });
 
-        let integrity_message: String = conn
+        let _copy_guard;
+        let conn_ref: &Connection = match direct {
+            Some(ref conn) => {
+                _copy_guard = None;
+                conn
+            }
+            None => {
+                let copy = crate::watchers::common::ReadOnlyDb::open_copy(path)?;
+                _copy_guard = Some(copy);
+                &_copy_guard.as_ref().unwrap().conn
+            }
+        };
+
+        let integrity_message: String = conn_ref
             .query_row("PRAGMA quick_check", [], |row| row.get(0))
             .unwrap_or_else(|error| format!("quick_check failed: {error}"));
         let integrity_ok = integrity_message.eq_ignore_ascii_case("ok");
 
-        let has_migrations: bool = conn.query_row(
+        let has_migrations: bool = conn_ref.query_row(
             "SELECT EXISTS(
                 SELECT 1 FROM sqlite_master
                 WHERE type = 'table' AND name = 'schema_migrations'
@@ -218,7 +251,7 @@ impl Database {
         )?;
 
         let schema_version = if has_migrations {
-            conn.query_row(
+            conn_ref.query_row(
                 "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
                 [],
                 |row| row.get(0),
@@ -227,7 +260,7 @@ impl Database {
             0
         };
 
-        let has_assets: bool = conn.query_row(
+        let has_assets: bool = conn_ref.query_row(
             "SELECT EXISTS(
                 SELECT 1 FROM sqlite_master
                 WHERE type = 'table' AND name = 'assets'
@@ -238,7 +271,7 @@ impl Database {
 
         let mut unsafe_asset_paths = Vec::new();
         if has_assets {
-            let mut statement = conn.prepare("SELECT relative_path FROM assets")?;
+            let mut statement = conn_ref.prepare("SELECT relative_path FROM assets")?;
             let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
             for row in rows {
                 let path = row?;

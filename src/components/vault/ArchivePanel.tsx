@@ -87,7 +87,13 @@ export function ArchivePanel({ vaultOpen, onMerged }: ArchivePanelProps) {
           <h3 className="text-[11px] font-medium uppercase tracking-[0.12em] text-slate-500">
             Export current vault
           </h3>
-          <div className="mt-2 flex gap-2">
+          <form
+            className="mt-2 flex gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void runExport();
+            }}
+          >
             <input
               className="vault-input min-w-0 flex-1 font-mono text-xs"
               value={exportPath}
@@ -97,9 +103,8 @@ export function ArchivePanel({ vaultOpen, onMerged }: ArchivePanelProps) {
               aria-label="Export destination path"
             />
             <button
-              type="button"
+              type="submit"
               className="vault-button-primary shrink-0 px-3 py-2 text-xs"
-              onClick={() => void runExport()}
               disabled={!vaultOpen || exporting || exportPath.trim().length === 0}
             >
               {exporting ? (
@@ -109,7 +114,7 @@ export function ArchivePanel({ vaultOpen, onMerged }: ArchivePanelProps) {
               )}
               {exporting ? "Exporting…" : "Export"}
             </button>
-          </div>
+          </form>
           <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
             The destination gets a <code className="text-slate-400">.aivault</code>{" "}
             suffix automatically when no extension is given.
@@ -147,7 +152,13 @@ export function ArchivePanel({ vaultOpen, onMerged }: ArchivePanelProps) {
           <h3 className="text-[11px] font-medium uppercase tracking-[0.12em] text-slate-500">
             Merge archive or vault folder
           </h3>
-          <div className="mt-2 flex gap-2">
+          <form
+            className="mt-2 flex gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void runMerge();
+            }}
+          >
             <input
               className="vault-input min-w-0 flex-1 font-mono text-xs"
               value={mergePath}
@@ -157,9 +168,8 @@ export function ArchivePanel({ vaultOpen, onMerged }: ArchivePanelProps) {
               aria-label="Merge source path"
             />
             <button
-              type="button"
+              type="submit"
               className="vault-button-ghost shrink-0 px-3 py-2 text-xs"
-              onClick={() => void runMerge()}
               disabled={!vaultOpen || merging || mergePath.trim().length === 0}
             >
               {merging ? (
@@ -169,7 +179,7 @@ export function ArchivePanel({ vaultOpen, onMerged }: ArchivePanelProps) {
               )}
               {merging ? "Merging…" : "Merge"}
             </button>
-          </div>
+          </form>
           <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
             Conversations match by platform and external ID; messages keep their
             parent branches, and assets are verified by SHA-256 before copying.

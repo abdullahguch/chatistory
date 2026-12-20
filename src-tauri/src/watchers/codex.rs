@@ -60,7 +60,24 @@ pub fn scan_root(vault: &Vault, root: &Path) -> AdapterScan {
         .map(|entry| entry.path().to_path_buf())
         .filter(|path| path.extension().and_then(|value| value.to_str()) == Some("jsonl"))
         .collect();
+    if let Some(archived) = root.parent().map(|parent| parent.join("archived_sessions")) {
+        if archived.is_dir() && archived != root {
+            files.extend(
+                WalkDir::new(&archived)
+                    .min_depth(1)
+                    .max_depth(MAX_SCAN_DEPTH)
+                    .into_iter()
+                    .flatten()
+                    .filter(|entry| entry.file_type().is_file())
+                    .map(|entry| entry.path().to_path_buf())
+                    .filter(|path| {
+                        path.extension().and_then(|value| value.to_str()) == Some("jsonl")
+                    }),
+            );
+        }
+    }
     files.sort();
+    files.dedup();
 
     for path in files {
         match ingest_file(vault, root, &path) {
@@ -93,6 +110,7 @@ struct MessageDraft {
     role: MessageRole,
     content: String,
     thinking: Option<String>,
+    model: Option<String>,
     created_at: i64,
     assets: Vec<IngestAssetRef>,
     prepared: Vec<(usize, PreparedAssetContent)>,
@@ -108,8 +126,10 @@ struct SessionBuilder {
     messages: Vec<MessageDraft>,
     /// `event_msg` messages, used only if a rollout has no `response_item`s.
     event_messages: Vec<MessageDraft>,
-    pending_thinking: Vec<String>,
-    seen_ids: HashSet<String>,
+    pending_primary_thinking: Vec<String>,
+    pending_fallback_thinking: Vec<String>,
+    seen_primary_ids: HashSet<String>,
+    seen_fallback_ids: HashSet<String>,
     line_index: usize,
     file_stem: String,
 }
@@ -125,22 +145,26 @@ impl SessionBuilder {
             session_started_at: None,
             messages: Vec::new(),
             event_messages: Vec::new(),
-            pending_thinking: Vec::new(),
-            seen_ids: HashSet::new(),
+            pending_primary_thinking: Vec::new(),
+            pending_fallback_thinking: Vec::new(),
+            seen_primary_ids: HashSet::new(),
+            seen_fallback_ids: HashSet::new(),
             line_index: 0,
             file_stem,
         }
     }
 
-    fn fallback_id(&self) -> String {
-        // Prefer the stable session id so a resumed or copied rollout that
-        // repeats history lines upserts instead of duplicating messages.
+    fn stable_id(&self, role: MessageRole, created_at: i64, content: &str, explicit_id: Option<&str>) -> String {
         let prefix = self
             .session_id
             .as_deref()
             .filter(|value| !value.is_empty())
             .unwrap_or(&self.file_stem);
-        format!("{prefix}:line-{}", self.line_index)
+        if let Some(id) = explicit_id.map(str::trim).filter(|value| !value.is_empty()) {
+            return format!("{prefix}:{id}");
+        }
+        let digest = sha256_hex(format!("{}:{created_at}:{content}", role.as_str()).as_bytes());
+        format!("{prefix}:h-{}", &digest[..16])
     }
 
     fn push(
@@ -152,20 +176,40 @@ impl SessionBuilder {
         assets: Vec<IngestAssetRef>,
         prepared: Vec<(usize, PreparedAssetContent)>,
     ) {
+        self.push_with_id(target, role, content, created_at, assets, prepared, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_with_id(
+        &mut self,
+        target: Target,
+        role: MessageRole,
+        content: String,
+        created_at: i64,
+        assets: Vec<IngestAssetRef>,
+        prepared: Vec<(usize, PreparedAssetContent)>,
+        explicit_id: Option<String>,
+    ) {
         if content.trim().is_empty() && assets.is_empty() {
             return;
         }
-        let thinking = self.take_thinking(role);
+        let thinking = self.take_thinking(target, role);
+        let id = self.stable_id(role, created_at, &content, explicit_id.as_deref());
         let draft = MessageDraft {
-            id: self.fallback_id(),
+            id,
             role,
             content,
             thinking,
+            model: self.model.clone(),
             created_at,
             assets,
             prepared,
         };
-        if !self.seen_ids.insert(draft.id.clone()) {
+        let seen = match target {
+            Target::Primary => &mut self.seen_primary_ids,
+            Target::Fallback => &mut self.seen_fallback_ids,
+        };
+        if !seen.insert(draft.id.clone()) {
             return;
         }
         match target {
@@ -176,11 +220,18 @@ impl SessionBuilder {
 
     /// Reasoning summaries describe the next assistant answer; keep them
     /// pending across interleaved tool calls.
-    fn take_thinking(&mut self, role: MessageRole) -> Option<String> {
-        if self.pending_thinking.is_empty() || role != MessageRole::Assistant {
+    fn take_thinking(&mut self, target: Target, role: MessageRole) -> Option<String> {
+        if role != MessageRole::Assistant {
             return None;
         }
-        Some(std::mem::take(&mut self.pending_thinking).join("\n\n"))
+        let pending = match target {
+            Target::Primary => &mut self.pending_primary_thinking,
+            Target::Fallback => &mut self.pending_fallback_thinking,
+        };
+        if pending.is_empty() {
+            return None;
+        }
+        Some(std::mem::take(pending).join("\n\n"))
     }
 
     fn visit_line(&mut self, object: &Map<String, Value>) {
@@ -257,19 +308,21 @@ impl SessionBuilder {
                 } else {
                     role
                 };
-                self.push(
+                let explicit_id = non_empty_str(payload.get("id"));
+                self.push_with_id(
                     Target::Primary,
                     role,
                     rendered.text,
                     created_at,
                     rendered.assets,
                     rendered.prepared,
+                    explicit_id,
                 );
             }
             "reasoning" => {
                 let text = reasoning_text(payload);
                 if !text.is_empty() {
-                    self.pending_thinking.push(text);
+                    self.pending_primary_thinking.push(text);
                 }
             }
             "function_call" | "custom_tool_call" | "local_shell_call" | "web_search_call"
@@ -283,39 +336,64 @@ impl SessionBuilder {
                     .or_else(|| payload.get("input"))
                     .unwrap_or(&Value::Null);
                 let rendered = pretty_json(input);
+                let explicit_id =
+                    non_empty_str(payload.get("call_id")).or_else(|| non_empty_str(payload.get("id")));
                 let content =
                     clamp_tool_text(format!("**Tool call: {name}**\n```json\n{rendered}\n```"));
-                self.push(
+                self.push_with_id(
                     Target::Primary,
                     MessageRole::Tool,
                     content,
                     created_at,
                     Vec::new(),
                     Vec::new(),
+                    explicit_id.map(|id| format!("call-{id}")),
                 );
             }
             "function_call_output" | "custom_tool_call_output" | "local_shell_call_output" => {
-                let output = payload
-                    .get("output")
-                    .or_else(|| payload.get("content"))
-                    .map(flatten_output)
-                    .unwrap_or_default();
-                if output.trim().is_empty() {
+                let raw_output = payload.get("output").or_else(|| payload.get("content"));
+                let mut output_assets = Vec::new();
+                let mut output_prepared = Vec::new();
+                let output = match raw_output {
+                    Some(Value::Array(_)) => {
+                        let rendered = render_content(raw_output);
+                        output_assets = rendered.assets;
+                        output_prepared = rendered.prepared;
+                        rendered.text
+                    }
+                    Some(value) => flatten_output(value),
+                    None => String::new(),
+                };
+                if output.trim().is_empty() && output_assets.is_empty() {
                     return;
                 }
-                let content = clamp_tool_text(fence_text(&output));
-                self.push(
+                let content = if output.trim().is_empty() {
+                    String::new()
+                } else {
+                    clamp_tool_text(fence_text(&output))
+                };
+                let explicit_id = non_empty_str(payload.get("call_id"))
+                    .or_else(|| non_empty_str(payload.get("id")))
+                    .map(|id| format!("out-{id}"));
+                self.push_with_id(
                     Target::Primary,
                     MessageRole::Tool,
                     content,
                     created_at,
-                    Vec::new(),
-                    Vec::new(),
+                    output_assets,
+                    output_prepared,
+                    explicit_id,
                 );
             }
             "image_generation_call" => {
                 if let Some(result) = payload.get("result").and_then(Value::as_str) {
-                    if let Some(bytes) = decode_base64(result) {
+                    let decoded = if result.trim_start().starts_with("data:") {
+                        crate::ingest::decode_data_url(result)
+                            .map(|(b, m)| (b, m.unwrap_or_else(|| "image/png".to_string())))
+                    } else {
+                        decode_base64(result).map(|b| (b, "image/png".to_string()))
+                    };
+                    if let Some((bytes, mime_type)) = decoded {
                         if bytes.len() <= MAX_BASE64_ASSET_BYTES {
                             let asset = IngestAssetRef {
                                 external_asset_id: Some(format!(
@@ -323,7 +401,7 @@ impl SessionBuilder {
                                     sha256_hex(&bytes)
                                 )),
                                 asset_type: AssetType::Image,
-                                mime_type: "image/png".to_string(),
+                                mime_type: mime_type.clone(),
                                 original_filename: None,
                                 source_url: None,
                                 inline_text_content: None,
@@ -333,16 +411,18 @@ impl SessionBuilder {
                                 0,
                                 PreparedAssetContent::Bytes {
                                     bytes,
-                                    mime_type: Some("image/png".to_string()),
+                                    mime_type: Some(mime_type),
                                 },
                             )];
-                            self.push(
+                            let explicit_id = non_empty_str(payload.get("id"));
+                            self.push_with_id(
                                 Target::Primary,
                                 MessageRole::Assistant,
                                 String::new(),
                                 created_at,
                                 vec![asset],
                                 prepared,
+                                explicit_id,
                             );
                         }
                     }
@@ -365,14 +445,65 @@ impl SessionBuilder {
                 } else {
                     MessageRole::User
                 };
-                self.push(
-                    Target::Fallback,
-                    role,
-                    text,
-                    created_at,
-                    Vec::new(),
-                    Vec::new(),
-                );
+                let mut assets = Vec::new();
+                let mut prepared = Vec::new();
+                for field in ["images", "local_images"] {
+                    if let Some(items) = payload.get(field).and_then(Value::as_array) {
+                        for item in items {
+                            if let Some(raw) = item.as_str().map(str::trim).filter(|s| !s.is_empty())
+                            {
+                                if raw.starts_with("data:") {
+                                    if let Some((bytes, mime)) =
+                                        crate::ingest::decode_data_url(raw)
+                                    {
+                                        let mime_type =
+                                            mime.unwrap_or_else(|| "image/png".to_string());
+                                        let idx = assets.len();
+                                        prepared.push((
+                                            idx,
+                                            PreparedAssetContent::Bytes {
+                                                bytes,
+                                                mime_type: Some(mime_type.clone()),
+                                            },
+                                        ));
+                                        assets.push(IngestAssetRef {
+                                            external_asset_id: None,
+                                            asset_type: AssetType::Image,
+                                            mime_type,
+                                            original_filename: None,
+                                            source_url: None,
+                                            inline_text_content: None,
+                                            sha256: None,
+                                        });
+                                    }
+                                } else if raw.starts_with("http://") || raw.starts_with("https://")
+                                {
+                                    assets.push(IngestAssetRef {
+                                        external_asset_id: None,
+                                        asset_type: AssetType::Image,
+                                        mime_type: "image/png".to_string(),
+                                        original_filename: None,
+                                        source_url: Some(raw.to_string()),
+                                        inline_text_content: None,
+                                        sha256: None,
+                                    });
+                                } else if let Some((asset, prep)) =
+                                    crate::watchers::common::local_file_asset(
+                                        Path::new(raw),
+                                        AssetType::Image,
+                                    )
+                                {
+                                    let idx = assets.len();
+                                    assets.push(asset);
+                                    if let Some(prep) = prep {
+                                        prepared.push((idx, prep));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                self.push(Target::Fallback, role, text, created_at, assets, prepared);
             }
             "agent_message" => {
                 let text = non_empty_str(payload.get("message")).unwrap_or_default();
@@ -387,7 +518,7 @@ impl SessionBuilder {
             }
             "agent_reasoning" => {
                 if let Some(text) = non_empty_str(payload.get("text")) {
-                    self.pending_thinking.push(text);
+                    self.pending_fallback_thinking.push(text);
                 }
             }
             _ => {}
@@ -399,9 +530,22 @@ impl SessionBuilder {
         root: &Path,
         path: &Path,
     ) -> Result<(IngestConversationPayload, Vec<PreparedAsset>)> {
-        let mut messages_source = self.messages;
-        if messages_source.is_empty() {
-            messages_source = self.event_messages;
+        let (mut messages_source, mut leftover_thinking) = if !self.messages.is_empty() {
+            (self.messages, self.pending_primary_thinking)
+        } else {
+            (self.event_messages, self.pending_fallback_thinking)
+        };
+        // Flush trailing reasoning traces if the turn ended on tool calls or aborted.
+        if !leftover_thinking.is_empty() {
+            let leftover = std::mem::take(&mut leftover_thinking).join("\n\n");
+            if let Some(last) = messages_source.last_mut() {
+                last.thinking = Some(match last.thinking.take() {
+                    Some(existing) if !existing.trim().is_empty() => {
+                        format!("{existing}\n\n{leftover}")
+                    }
+                    _ => leftover,
+                });
+            }
         }
         if messages_source.is_empty() {
             return Err(ChatistoryError::InvalidPayload(format!(
@@ -443,7 +587,7 @@ impl SessionBuilder {
                 role: draft.role,
                 content_markdown: draft.content,
                 thinking_markdown: draft.thinking,
-                model_slug: self.model.clone(),
+                model_slug: draft.model.or_else(|| self.model.clone()),
                 created_at: draft.created_at,
                 assets: draft.assets,
                 raw_payload_json: None,
@@ -578,6 +722,10 @@ fn is_injected_context(text: &str) -> bool {
     trimmed.starts_with("<environment_context")
         || trimmed.starts_with("<user_instructions")
         || trimmed.starts_with("<permissions")
+        || trimmed.starts_with("<AGENTS.md")
+        || trimmed.starts_with("# AGENTS.md instructions")
+        || trimmed.starts_with("<INSTRUCTIONS")
+        || trimmed.starts_with("<turn_aborted>")
 }
 
 struct RenderedContent {

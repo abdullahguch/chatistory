@@ -304,10 +304,10 @@ async function runJob(job: PersistedJob): Promise<void> {
           state = "cancelled";
         } else if (result?.ok) {
           captured = true;
-          if (result.viaNetwork || !result.duplicate) {
-            job.captured += 1;
-          } else {
+          if (result.duplicate) {
             job.skipped += 1;
+          } else {
+            job.captured += 1;
           }
         } else if (result?.error) {
           failureMessage = result.error.slice(0, 140);

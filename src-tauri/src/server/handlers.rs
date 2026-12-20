@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, JsonRejection, QueryRejection};
 use axum::extract::{Query, State};
@@ -5,15 +7,18 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::HeaderMap;
 use axum::Json;
 use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
 
 use crate::ingest::{
-    conversation_platform_by_id, persist_payload_assets, process_payload, resolve_message_id,
-    store_asset_bytes, AssetReport, AssetType, IngestConversationPayload, IngestOutcome, NewAsset,
-    PreparedAsset, PreparedAssetContent, StoredAsset,
+    conversation_platform_by_id, persist_payload_assets, prepare_local_assets, process_payload,
+    resolve_message_id, store_asset_bytes, AssetReport, AssetType, IngestConversationPayload,
+    IngestOutcome, NewAsset, PreparedAsset, PreparedAssetContent, StoredAsset,
 };
 
 use super::error::ApiError;
 use super::ServerState;
+
+const MAX_CONCURRENT_DOWNLOADS: usize = 4;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +77,13 @@ pub(crate) async fn ingest(
     State(state): State<ServerState>,
     payload: Result<Json<IngestConversationPayload>, JsonRejection>,
 ) -> Result<Json<IngestResponse>, ApiError> {
+    let _permit = state
+        .ingest_permits
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| ApiError::internal("ingest server is shutting down"))?;
+
     let Json(payload) = payload.map_err(json_rejection)?;
     payload.validate().map_err(ApiError::from)?;
 
@@ -81,20 +93,66 @@ pub(crate) async fn ingest(
         ));
     }
 
-    let prepared = prepare_assets(&state, &payload).await;
+    // 1. Commit conversation text + local/inline/data:/pre-uploaded assets FIRST
+    //    so slow or failing provider media URLs never block or lose text.
+    let (local_prepared, remote_refs) = prepare_local_assets(&payload);
+    let payload_arc = Arc::new(payload);
+
     let vault = state.vault.clone();
-
-    let response = tokio::task::spawn_blocking(move || {
-        vault.with_vault(|vault| {
-            let ingest = process_payload(vault.db(), &payload)?;
-            let assets = persist_payload_assets(vault, &payload, &prepared)?;
-            Ok(IngestResponse { ingest, assets })
+    let first_payload = Arc::clone(&payload_arc);
+    let (target_vault_id, ingest_outcome, mut asset_report) =
+        tokio::task::spawn_blocking(move || {
+            vault.with_vault(|vault| {
+                let vault_id = vault.meta().vault_id;
+                let ingest = process_payload(vault.db(), &first_payload)?;
+                let assets = if local_prepared.is_empty() {
+                    AssetReport::default()
+                } else {
+                    persist_payload_assets(vault, &first_payload, &local_prepared)?
+                };
+                Ok((vault_id, ingest, assets))
+            })
         })
-    })
-    .await
-    .map_err(|error| ApiError::internal(format!("ingest task failed: {error}")))??;
+        .await
+        .map_err(|error| ApiError::internal(format!("ingest task failed: {error}")))??;
 
-    Ok(Json(response))
+    state.notify_vault_changed();
+
+    // 2. Download remote HTTP(S) assets concurrently and persist them to the
+    //    same vault that received the conversation text.
+    if !remote_refs.is_empty() {
+        let remote_prepared = download_remote_assets(&state, remote_refs).await;
+        let vault = state.vault.clone();
+        let second_payload = Arc::clone(&payload_arc);
+
+        let remote_report = tokio::task::spawn_blocking(move || {
+            vault.with_vault(|vault| {
+                if vault.meta().vault_id != target_vault_id {
+                    return Ok(AssetReport {
+                        failed: remote_prepared.len(),
+                        errors: vec![
+                            "vault changed before remote assets finished downloading".to_string(),
+                        ],
+                        ..AssetReport::default()
+                    });
+                }
+                persist_payload_assets(vault, &second_payload, &remote_prepared)
+            })
+        })
+        .await
+        .map_err(|error| ApiError::internal(format!("asset persist task failed: {error}")))??;
+
+        asset_report.stored += remote_report.stored;
+        asset_report.deduplicated += remote_report.deduplicated;
+        asset_report.failed += remote_report.failed;
+        asset_report.errors.extend(remote_report.errors);
+        state.notify_vault_changed();
+    }
+
+    Ok(Json(IngestResponse {
+        ingest: ingest_outcome,
+        assets: asset_report,
+    }))
 }
 
 pub(crate) async fn upload_asset(
@@ -103,6 +161,13 @@ pub(crate) async fn upload_asset(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<StoredAsset>, ApiError> {
+    let _permit = state
+        .ingest_permits
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| ApiError::internal("ingest server is shutting down"))?;
+
     let Query(query) = query.map_err(|error| {
         ApiError::bad_request(format!(
             "invalid upload query parameters: {}",
@@ -151,43 +216,42 @@ pub(crate) async fn upload_asset(
         return Err(ApiError::bad_request("conversation_id is required"));
     }
 
-    let message_id = {
-        let database = state.vault.clone();
-        let conversation = conversation_id.clone();
-        let direct = query.message_id.clone();
-        let external = query.message_external_id.clone();
-
-        tokio::task::spawn_blocking(move || {
-            database.with_vault(|vault| {
-                conversation_platform_by_id(vault.db(), &conversation)?;
-
-                if let Some(message_id) = direct {
-                    return Ok(Some(message_id));
-                }
-                match external {
-                    Some(external_id) => {
-                        resolve_message_id(vault.db(), &conversation, external_id.trim()).map(Some)
-                    }
-                    None => Ok(None),
-                }
-            })
-        })
-        .await
-        .map_err(|error| ApiError::internal(format!("asset task failed: {error}")))??
-    };
-
-    let vault = state.vault.clone();
-    let conversation = conversation_id.clone();
+    let direct_message_id = query
+        .message_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let external_message_id = query
+        .message_external_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
     let filename = query.filename.clone();
     let source_url = query.source_url.clone();
+    let vault = state.vault.clone();
 
     let stored = tokio::task::spawn_blocking(move || {
         vault.with_vault(|vault| {
+            conversation_platform_by_id(vault.db(), &conversation_id)?;
+
+            let message_id = if let Some(message_id) = direct_message_id {
+                Some(message_id)
+            } else {
+                match external_message_id {
+                    Some(external_id) => {
+                        Some(resolve_message_id(vault.db(), &conversation_id, &external_id)?)
+                    }
+                    None => None,
+                }
+            };
+
             store_asset_bytes(
                 vault.db(),
                 vault.root(),
                 NewAsset {
-                    conversation_id: &conversation,
+                    conversation_id: &conversation_id,
                     message_id: message_id.as_deref(),
                     asset_type,
                     mime_type: &mime_type,
@@ -201,6 +265,7 @@ pub(crate) async fn upload_asset(
     .await
     .map_err(|error| ApiError::internal(format!("asset task failed: {error}")))??;
 
+    state.notify_vault_changed();
     Ok(Json(stored))
 }
 
@@ -208,45 +273,42 @@ pub(crate) async fn not_found() -> ApiError {
     ApiError::not_found("unknown ingest endpoint")
 }
 
-async fn prepare_assets(
+async fn download_remote_assets(
     state: &ServerState,
-    payload: &IngestConversationPayload,
+    remote_refs: Vec<(usize, usize, String, AssetType)>,
 ) -> Vec<PreparedAsset> {
-    let mut prepared = Vec::new();
+    let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS));
+    let mut handles = Vec::with_capacity(remote_refs.len());
 
-    for (message_index, message) in payload.messages.iter().enumerate() {
-        for (asset_index, asset) in message.assets.iter().enumerate() {
-            let content = if let Some(text) = &asset.inline_text_content {
-                PreparedAssetContent::Bytes {
-                    bytes: text.as_bytes().to_vec(),
-                    mime_type: None,
-                }
-            } else if let Some(sha256) = &asset.sha256 {
-                PreparedAssetContent::PreUploaded {
-                    sha256: sha256.clone(),
-                }
-            } else if let Some(url) = &asset.source_url {
-                match state.downloader.download(url).await {
-                    Ok(downloaded) => PreparedAssetContent::Bytes {
-                        bytes: downloaded.bytes,
-                        mime_type: downloaded.content_type,
-                    },
-                    Err(error) => PreparedAssetContent::Failed(error.to_string()),
-                }
-            } else {
-                PreparedAssetContent::Failed(
-                    "asset has no source_url, inline_text_content or sha256".to_string(),
-                )
+    for (message_index, asset_index, url, expected_type) in remote_refs {
+        let downloader = Arc::clone(&state.downloader);
+        let permits = Arc::clone(&semaphore);
+        handles.push(tokio::spawn(async move {
+            let _permit = permits.acquire_owned().await.ok();
+            let content = match downloader
+                .download_with_expected_type(&url, Some(expected_type))
+                .await
+            {
+                Ok(downloaded) => PreparedAssetContent::Bytes {
+                    bytes: downloaded.bytes,
+                    mime_type: downloaded.content_type,
+                },
+                Err(error) => PreparedAssetContent::Failed(error.to_string()),
             };
-
-            prepared.push(PreparedAsset {
+            PreparedAsset {
                 message_index,
                 asset_index,
                 content,
-            });
-        }
+            }
+        }));
     }
 
+    let mut prepared = Vec::with_capacity(handles.len());
+    for handle in handles {
+        if let Ok(item) = handle.await {
+            prepared.push(item);
+        }
+    }
     prepared
 }
 

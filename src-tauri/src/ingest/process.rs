@@ -15,6 +15,7 @@ struct ExistingConversation {
     model_slug: Option<String>,
     workspace_path: Option<String>,
     metadata_json: String,
+    created_at: i64,
     updated_at: i64,
 }
 
@@ -57,7 +58,7 @@ pub fn process_payload_in_transaction(
 
     let existing_conversation = transaction
         .query_row(
-            "SELECT id, source_type, title, model_slug, workspace_path, metadata_json, updated_at
+            "SELECT id, source_type, title, model_slug, workspace_path, metadata_json, created_at, updated_at
              FROM conversations
              WHERE platform = ?1 AND external_id = ?2",
             params![platform, payload.external_id],
@@ -69,7 +70,8 @@ pub fn process_payload_in_transaction(
                     model_slug: row.get(3)?,
                     workspace_path: row.get(4)?,
                     metadata_json: row.get(5)?,
-                    updated_at: row.get(6)?,
+                    created_at: row.get(6)?,
+                    updated_at: row.get(7)?,
                 })
             },
         )
@@ -77,12 +79,50 @@ pub fn process_payload_in_transaction(
 
     let (conversation_id, created_conversation) = match existing_conversation {
         Some(existing) => {
+            let incoming_is_newer = payload.updated_at >= existing.updated_at;
             let updated_at = existing.updated_at.max(payload.updated_at);
-            let changed = existing.source_type != payload.source_type.as_str()
-                || existing.title != payload.title
-                || existing.model_slug.as_deref() != payload.model_slug.as_deref()
-                || existing.workspace_path.as_deref() != payload.workspace_path.as_deref()
-                || existing.metadata_json != metadata_json
+            let created_at = if payload.created_at > 0
+                && (existing.created_at == 0 || payload.created_at < existing.created_at)
+            {
+                payload.created_at
+            } else {
+                existing.created_at
+            };
+
+            let incoming_title = payload.title.trim();
+            let next_title = if incoming_title.is_empty()
+                || (incoming_title == "Untitled" && existing.title != "Untitled")
+                || (!incoming_is_newer && existing.title != "Untitled")
+            {
+                existing.title.as_str()
+            } else {
+                payload.title.as_str()
+            };
+
+            let next_model_slug = payload
+                .model_slug
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+                .or(existing.model_slug.as_deref());
+            let next_workspace_path = payload
+                .workspace_path
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+                .or(existing.workspace_path.as_deref());
+            let next_metadata_json =
+                merge_metadata_json(&existing.metadata_json, &metadata_json, incoming_is_newer);
+            let next_source_type = if incoming_is_newer {
+                payload.source_type.as_str()
+            } else {
+                existing.source_type.as_str()
+            };
+
+            let changed = existing.source_type != next_source_type
+                || existing.title != next_title
+                || existing.model_slug.as_deref() != next_model_slug
+                || existing.workspace_path.as_deref() != next_workspace_path
+                || existing.metadata_json != next_metadata_json
+                || existing.created_at != created_at
                 || existing.updated_at != updated_at;
 
             if changed {
@@ -92,16 +132,18 @@ pub fn process_payload_in_transaction(
                          model_slug = ?2,
                          workspace_path = ?3,
                          source_type = ?4,
-                         updated_at = ?5,
-                         metadata_json = ?6
-                     WHERE id = ?7",
+                         created_at = ?5,
+                         updated_at = ?6,
+                         metadata_json = ?7
+                     WHERE id = ?8",
                     params![
-                        payload.title,
-                        payload.model_slug.as_deref(),
-                        payload.workspace_path.as_deref(),
-                        payload.source_type.as_str(),
+                        next_title,
+                        next_model_slug,
+                        next_workspace_path,
+                        next_source_type,
+                        created_at,
                         updated_at,
-                        metadata_json,
+                        next_metadata_json,
                         existing.id,
                     ],
                 )?;
@@ -149,6 +191,13 @@ pub fn process_payload_in_transaction(
             .or_insert_with(|| Uuid::now_v7().to_string());
     }
 
+    // Track current internal parent pointers so cross-payload updates cannot
+    // introduce cycles (e.g., payload 1 sets B -> A, payload 2 sets A -> B).
+    let mut parent_map: HashMap<String, Option<String>> = existing_messages
+        .values()
+        .map(|message| (message.id.clone(), message.parent_message_id.clone()))
+        .collect();
+
     let mut inserted_messages = 0usize;
     let mut updated_messages = 0usize;
     let mut unchanged_messages = 0usize;
@@ -175,22 +224,61 @@ pub fn process_payload_in_transaction(
         match existing_messages.get(&message.external_message_id) {
             Some(existing) => {
                 // Never erase a known parent because an adapter omitted it or the
-                // parent has not been ingested yet.
-                let next_parent = if message.external_parent_id.is_some() {
+                // parent has not been ingested yet, and reject any parent update
+                // that would create a cross-payload cycle.
+                let proposed_parent = if message.external_parent_id.is_some() {
                     resolved_parent
                         .clone()
                         .or_else(|| existing.parent_message_id.clone())
                 } else {
                     existing.parent_message_id.clone()
                 };
+                let next_parent = match proposed_parent {
+                    Some(ref candidate)
+                        if candidate == &existing.id
+                            || would_create_cycle(&parent_map, &existing.id, candidate) =>
+                    {
+                        existing.parent_message_id.clone()
+                    }
+                    other => other,
+                };
+
+                // Preserve richer existing fields when a partial or DOM fallback
+                // capture sends empty text or omits thinking/model/raw JSON.
+                let next_content = if message.content_markdown.trim().is_empty()
+                    && !existing.content_markdown.trim().is_empty()
+                {
+                    existing.content_markdown.as_str()
+                } else {
+                    message.content_markdown.as_str()
+                };
+                let next_thinking = message
+                    .thinking_markdown
+                    .as_deref()
+                    .filter(|value| !value.trim().is_empty())
+                    .or(existing.thinking_markdown.as_deref());
+                let next_model = message
+                    .model_slug
+                    .as_deref()
+                    .filter(|value| !value.trim().is_empty())
+                    .or(existing.model_slug.as_deref());
+                let next_raw = message
+                    .raw_payload_json
+                    .as_deref()
+                    .filter(|value| !value.trim().is_empty())
+                    .or(existing.raw_payload_json.as_deref());
+                let next_created_at = if message.created_at == 0 && existing.created_at > 0 {
+                    existing.created_at
+                } else {
+                    message.created_at
+                };
 
                 let changed = existing.role != message.role.as_str()
-                    || existing.content_markdown != message.content_markdown
-                    || existing.thinking_markdown.as_deref()
-                        != message.thinking_markdown.as_deref()
-                    || existing.model_slug.as_deref() != message.model_slug.as_deref()
-                    || existing.created_at != message.created_at
-                    || existing.raw_payload_json.as_deref() != message.raw_payload_json.as_deref()
+                    || existing.content_markdown != next_content
+                    || existing.thinking_markdown.as_deref() != next_thinking
+                    || existing.model_slug.as_deref() != next_model
+                    || existing.created_at != next_created_at
+                    || existing.raw_payload_json.as_deref() != next_raw
                     || existing.parent_message_id != next_parent;
 
                 if changed {
@@ -207,11 +295,11 @@ pub fn process_payload_in_transaction(
                         params![
                             next_parent,
                             message.role.as_str(),
-                            message.content_markdown,
-                            message.thinking_markdown.as_deref(),
-                            message.model_slug.as_deref(),
-                            message.created_at,
-                            message.raw_payload_json.as_deref(),
+                            next_content,
+                            next_thinking,
+                            next_model,
+                            next_created_at,
+                            next_raw,
                             existing.id,
                         ],
                     )?;
@@ -219,8 +307,18 @@ pub fn process_payload_in_transaction(
                 } else {
                     unchanged_messages += 1;
                 }
+                parent_map.insert(existing.id.clone(), next_parent);
             }
             None => {
+                let safe_parent = match resolved_parent {
+                    Some(ref candidate)
+                        if candidate == &internal_id
+                            || would_create_cycle(&parent_map, &internal_id, candidate) =>
+                    {
+                        None
+                    }
+                    other => other,
+                };
                 transaction.execute(
                     "INSERT INTO messages (
                         id, conversation_id, external_message_id, parent_message_id,
@@ -231,7 +329,7 @@ pub fn process_payload_in_transaction(
                         internal_id,
                         conversation_id,
                         message.external_message_id,
-                        resolved_parent,
+                        safe_parent,
                         message.role.as_str(),
                         message.content_markdown,
                         message.thinking_markdown.as_deref(),
@@ -240,6 +338,7 @@ pub fn process_payload_in_transaction(
                         message.raw_payload_json.as_deref(),
                     ],
                 )?;
+                parent_map.insert(internal_id, safe_parent);
                 inserted_messages += 1;
             }
         }
@@ -320,4 +419,49 @@ fn load_existing_messages(
     }
 
     Ok(messages)
+}
+
+fn merge_metadata_json(existing_raw: &str, incoming_raw: &str, incoming_is_newer: bool) -> String {
+    let existing = serde_json::from_str::<serde_json::Value>(existing_raw).ok();
+    let incoming = serde_json::from_str::<serde_json::Value>(incoming_raw).ok();
+
+    match (existing, incoming) {
+        (Some(serde_json::Value::Object(mut base)), Some(serde_json::Value::Object(next))) => {
+            for (key, value) in next {
+                if incoming_is_newer || !base.contains_key(&key) {
+                    base.insert(key, value);
+                }
+            }
+            serde_json::to_string(&serde_json::Value::Object(base))
+                .unwrap_or_else(|_| incoming_raw.to_string())
+        }
+        (Some(_), None) => existing_raw.to_string(),
+        _ => {
+            if incoming_is_newer {
+                incoming_raw.to_string()
+            } else {
+                existing_raw.to_string()
+            }
+        }
+    }
+}
+
+fn would_create_cycle(
+    parent_map: &HashMap<String, Option<String>>,
+    node_id: &str,
+    proposed_parent_id: &str,
+) -> bool {
+    let mut visited = HashSet::new();
+    let mut cursor = Some(proposed_parent_id);
+    while let Some(current) = cursor {
+        if current == node_id {
+            return true;
+        }
+        if !visited.insert(current) {
+            // Existing cycle elsewhere in the map; stop walking.
+            return false;
+        }
+        cursor = parent_map.get(current).and_then(|parent| parent.as_deref());
+    }
+    false
 }

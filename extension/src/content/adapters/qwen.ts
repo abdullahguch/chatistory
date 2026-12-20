@@ -1,11 +1,12 @@
 import type { IngestConversationPayload } from "@chatistory/shared";
 import type { Adapter } from "./types";
-import { asString, hashString } from "./util";
+import { asString, hashString, isRecord } from "./util";
 import {
   buildTurnPayload,
   captureDomConversation,
   extractPromptText,
   normalizeTreeChat,
+  parseJsonLines,
   readOpenAiStream,
   requestRecord,
   tryParseJson,
@@ -14,16 +15,28 @@ import {
 function chatIdFrom(
   url: URL,
   requestBody: string | null | undefined,
+  bodyText?: string,
 ): string {
   const fromQuery =
     url.searchParams.get("chat_id") ?? url.searchParams.get("conversation_id");
   if (fromQuery) return fromQuery;
   const body = requestRecord(requestBody);
-  return (
+  const fromReq =
     asString(body.chat_id) ||
     asString(body.conversation_id) ||
-    asString(body.chatId)
-  );
+    asString(body.chatId);
+  if (fromReq) return fromReq;
+  if (bodyText) {
+    for (const frame of parseJsonLines(bodyText)) {
+      if (!isRecord(frame)) continue;
+      const fromFrame =
+        asString(frame.chat_id) ||
+        asString(frame.conversation_id) ||
+        (isRecord(frame.response) ? asString(frame.response.chat_id) : "");
+      if (fromFrame) return fromFrame;
+    }
+  }
+  return "";
 }
 
 /**
@@ -48,7 +61,7 @@ export function normalizeCompletion(
 
   const request = requestRecord(requestBody);
   const externalId =
-    chatIdFrom(url, requestBody) ||
+    chatIdFrom(url, requestBody, bodyText) ||
     asString(request.response_id) ||
     `web-qwen-${hashString(`${url.pathname}:${bodyText.slice(0, 256)}`)}`;
   const model = asString(request.model) || asString(request.model_id) || null;

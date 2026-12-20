@@ -1,6 +1,6 @@
 mod common;
 
-use chatistory_lib::db::{Database, SearchHit, SearchOptions};
+use chatistory_lib::db::{Database, SearchHit, SearchOptions, SNIPPET_MARK_END, SNIPPET_MARK_START};
 use chatistory_lib::ingest::{process_payload, Platform};
 use chatistory_lib::vault::Vault;
 use rusqlite::params;
@@ -48,7 +48,10 @@ fn fts5_stays_in_sync_with_inserts_updates_and_deletes() {
     assert_eq!(hits[0].platform, "chatgpt");
     assert_eq!(hits[0].role, "user");
     assert!(hits[0].snippet.to_lowercase().contains("quantum"));
-    assert!(hits[0].snippet.contains('['), "snippet should mark matches");
+    assert!(
+        hits[0].snippet.contains(SNIPPET_MARK_START) && hits[0].snippet.contains(SNIPPET_MARK_END),
+        "snippet should mark matches with private-use delimiters"
+    );
 
     // Conversation titles are indexed on every message FTS row.
     let title_hits = search(database, "alpha", None);

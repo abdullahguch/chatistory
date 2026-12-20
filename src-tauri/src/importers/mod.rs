@@ -13,7 +13,7 @@ mod chatgpt;
 mod cherry_studio;
 mod claude;
 mod continue_dev;
-mod cursor;
+pub(crate) mod cursor;
 mod gemini;
 mod generic;
 mod html;

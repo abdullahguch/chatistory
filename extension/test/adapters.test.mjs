@@ -1832,3 +1832,560 @@ test("all adapters ignore unrelated URLs", () => {
   assert.equal(adapters.characterAiAdapter.matchesNetwork(url, "POST"), false);
   assert.equal(adapters.youComAdapter.matchesNetwork(url, "GET"), false);
 });
+
+test("appendDeltaText keeps repeated prefix tokens and readOpenAiStream separates thinking", () => {
+  assert.equal(adapters.appendDeltaText("I think ", "I"), "I think I");
+  assert.equal(adapters.appendDeltaText("The quick ", "The"), "The quick The");
+  const sse = [
+    'data: {"choices":[{"delta":{"phase":"think","content":"I plan "}}]}',
+    'data: {"choices":[{"delta":{"phase":"think","content":"I"}}]}',
+    'data: {"choices":[{"delta":{"content":"The answer is "}}]}',
+    'data: {"choices":[{"delta":{"content":"The"}}]}',
+    'data: {"choices":[{"delta":{"content":" 42."}}]}',
+    "data: [DONE]",
+  ].join("\n");
+  const parsed = adapters.readOpenAiStream(sse);
+  assert.equal(parsed.thinking, "I plan I");
+  assert.equal(parsed.text, "The answer is The 42.");
+});
+
+test("chatgpt walks skipped intermediate nodes, reads message.metadata.attachments and thoughts", () => {
+  const payload = {
+    conversation_id: "conv-p0-gpt",
+    title: "Reasoning test",
+    create_time: 1700000000,
+    update_time: 1700000010,
+    mapping: {
+      root: { id: "root", parent: null, message: null },
+      u1: {
+        id: "u1",
+        parent: "root",
+        message: {
+          id: "u1",
+          author: { role: "user" },
+          create_time: 1700000001,
+          content: { content_type: "text", parts: ["Check this PDF"] },
+          metadata: {
+            attachments: [
+              { id: "file-1", name: "spec.pdf", mime_type: "application/pdf" },
+            ],
+          },
+        },
+      },
+      thought1: {
+        id: "thought1",
+        parent: "u1",
+        message: {
+          id: "thought1",
+          author: { role: "assistant" },
+          create_time: 1700000002,
+          content: {
+            content_type: "thoughts",
+            thoughts: [{ summary: "Plan", content: "Inspect document carefully." }],
+          },
+        },
+      },
+      a1: {
+        id: "a1",
+        parent: "thought1",
+        message: {
+          id: "a1",
+          author: { role: "assistant" },
+          create_time: 1700000003,
+          content: { content_type: "text", parts: ["Everything looks good."] },
+        },
+      },
+    },
+  };
+  const results = adapters.chatgptAdapter.parseNetwork(
+    new URL("https://chatgpt.com/backend-api/conversation/conv-p0-gpt"),
+    JSON.stringify(payload),
+    "application/json",
+    null,
+  );
+  assert.equal(results.length, 1);
+  const conv = results[0];
+  assert.equal(conv.replace_messages, true);
+  assert.equal(conv.messages.length, 2);
+  assert.equal(conv.messages[0].assets.length, 1);
+  assert.equal(conv.messages[0].assets[0].original_filename, "spec.pdf");
+  assert.equal(conv.messages[1].external_parent_id, "u1");
+  assert.match(conv.messages[1].thinking_markdown ?? "", /Inspect document carefully/);
+});
+
+test("chatgpt parses live POST completion SSE streams", () => {
+  const url = new URL("https://chatgpt.com/backend-api/f/conversation");
+  assert.equal(adapters.chatgptAdapter.matchesNetwork(url, "POST"), true);
+  const reqBody = JSON.stringify({
+    conversation_id: "conv-live-1",
+    parent_message_id: "parent-0",
+    model: "gpt-4o",
+    messages: [{ id: "u-live", author: { role: "user" }, content: { parts: ["Hi there"] } }],
+  });
+  const sse = [
+    'data: {"conversation_id":"conv-live-1","v":{"message":{"id":"a-live","author":{"role":"assistant"},"content":{"parts":["Hello"]},"create_time":1700000005}}}',
+    'data: {"v":" world!","o":"append","p":"/message/content/parts/0"}',
+    "data: [DONE]",
+  ].join("\n");
+  const results = adapters.chatgptAdapter.parseNetwork(url, sse, "text/event-stream", reqBody);
+  assert.equal(results.length, 1);
+  assert.equal(results[0].messages.length, 2);
+  assert.equal(results[0].messages[0].content_markdown, "Hi there");
+  assert.equal(results[0].messages[1].content_markdown, "Hello world!");
+});
+
+test("claude captures files_v2, relative URLs, artifacts and live completion SSE", () => {
+  const conv = {
+    uuid: "cl-v2-1",
+    name: "Claude P0",
+    chat_messages: [
+      {
+        uuid: "m1",
+        sender: "human",
+        text: "See attachment",
+        created_at: "2026-01-01T00:00:00Z",
+        files_v2: [
+          {
+            file_uuid: "fv2-1",
+            file_name: "diagram.png",
+            file_kind: "image",
+            preview_asset: { url: "/api/organizations/org/files/fv2-1/preview" },
+          },
+        ],
+      },
+      {
+        uuid: "m2",
+        parent_message_uuid: "m1",
+        sender: "assistant",
+        created_at: "2026-01-01T00:00:01Z",
+        content: [
+          {
+            type: "tool_use",
+            name: "artifacts",
+            input: { id: "art-1", title: "Demo", type: "text/html", content: "<h1>Hi</h1>" },
+          },
+        ],
+      },
+    ],
+  };
+  const [parsed] = adapters.claudeAdapter.parseNetwork(
+    new URL("https://claude.ai/api/organizations/org/chat_conversations/cl-v2-1"),
+    JSON.stringify(conv),
+    "application/json",
+    null,
+  );
+  assert.equal(parsed.messages[0].assets[0].source_url, "https://claude.ai/api/organizations/org/files/fv2-1/preview");
+  assert.equal(parsed.messages[1].assets[0].asset_type, "code_artifact");
+  assert.equal(parsed.messages[1].assets[0].inline_text_content, "<h1>Hi</h1>");
+
+  const streamUrl = new URL("https://claude.ai/api/organizations/org/chat_conversations/cl-v2-1/completion");
+  assert.equal(adapters.claudeAdapter.matchesNetwork(streamUrl, "POST"), true);
+  const sse = [
+    'data: {"delta":{"type":"thinking_delta","thinking":"Thinking..."}}',
+    'data: {"delta":{"type":"text_delta","text":"Answer!"}}',
+  ].join("\n");
+  const [streamed] = adapters.claudeAdapter.parseNetwork(
+    streamUrl,
+    sse,
+    "text/event-stream",
+    JSON.stringify({ prompt: "Hello Claude" }),
+  );
+  assert.equal(streamed.messages[0].content_markdown, "Hello Claude");
+  assert.equal(streamed.messages[1].thinking_markdown, "Thinking...");
+  assert.equal(streamed.messages[1].content_markdown, "Answer!");
+});
+
+test("grok concatenates NDJSON token deltas and resolves relative image URLs", () => {
+  const ndjson = [
+    JSON.stringify({ result: { conversation: { conversationId: "grok-nd-1" } } }),
+    JSON.stringify({ result: { response: { responseId: "r1", token: "Hello ", isThinking: false } } }),
+    JSON.stringify({ result: { response: { responseId: "r1", token: "Hello", isThinking: false } } }),
+    JSON.stringify({ result: { response: { responseId: "r1", token: " thinking", isThinking: true } } }),
+    JSON.stringify({
+      result: {
+        response: {
+          responseId: "r1",
+          modelResponse: {
+            responseId: "r1",
+            sender: "assistant",
+            generatedImageUrls: ["users/u1/generated/pic.png"],
+          },
+        },
+      },
+    }),
+  ].join("\n");
+  const [parsed] = adapters.grokAdapter.parseNetwork(
+    new URL("https://grok.com/rest/app-chat/conversations/new"),
+    ndjson,
+    "application/x-ndjson",
+    JSON.stringify({ message: "Draw something" }),
+  );
+  assert.equal(parsed.external_id, "grok-nd-1");
+  const assistant = parsed.messages.find((m) => m.role === "assistant");
+  assert.equal(assistant.content_markdown, "Hello Hello");
+  assert.equal(assistant.thinking_markdown, "thinking");
+  assert.equal(assistant.assets[0].source_url, "https://assets.grok.com/users/u1/generated/pic.png");
+});
+
+test("deepseek parses top-level content/files and live completion SSE", () => {
+  const hist = {
+    data: {
+      biz_data: {
+        chat_session: { id: "ds-top-1", title: "Top level" },
+        chat_messages: [
+          {
+            message_id: 1,
+            role: "USER",
+            content: "Check file",
+            files: [{ id: 10, file_name: "notes.txt", mime_type: "text/plain" }],
+          },
+          {
+            message_id: 2,
+            parent_id: 1,
+            role: "ASSISTANT",
+            reasoning_content: "Step 1",
+            content: "Done.",
+          },
+        ],
+      },
+    },
+  };
+  const [parsed] = adapters.deepseekAdapter.parseNetwork(
+    new URL("https://chat.deepseek.com/api/v0/chat/history_messages?chat_session_id=ds-top-1"),
+    JSON.stringify(hist),
+    "application/json",
+    null,
+  );
+  assert.equal(parsed.messages[0].content_markdown, "Check file");
+  assert.equal(parsed.messages[0].assets.length, 1);
+  assert.equal(parsed.messages[1].thinking_markdown, "Step 1");
+  assert.equal(parsed.messages[1].content_markdown, "Done.");
+
+  const compUrl = new URL("https://chat.deepseek.com/api/v0/chat/completion");
+  assert.equal(adapters.deepseekAdapter.matchesNetwork(compUrl, "POST"), true);
+  const sse = [
+    'data: {"p":"response/thinking_content","v":"hmm"}',
+    'data: {"p":"response/content","v":"42"}',
+  ].join("\n");
+  const [streamed] = adapters.deepseekAdapter.parseNetwork(
+    compUrl,
+    sse,
+    "text/event-stream",
+    JSON.stringify({ chat_session_id: "ds-top-1", prompt: "What?" }),
+  );
+  assert.equal(streamed.messages[0].content_markdown, "What?");
+  assert.equal(streamed.messages[1].thinking_markdown, "hmm");
+  assert.equal(streamed.messages[1].content_markdown, "42");
+});
+
+test("P2.1 mistral handles Vercel AI SDK stream and tRPC envelopes", () => {
+  const chatUrl = new URL("https://chat.mistral.ai/api/chat");
+  assert.equal(adapters.mistralAdapter.matchesNetwork(chatUrl, "POST"), true);
+  const stream = [
+    '2:[{"chatId":"mis-1","model":"mistral-large"}]',
+    'g:"Let me think."',
+    '0:"Hello "',
+    '0:"Mistral!"',
+  ].join("\n");
+  const [streamed] = adapters.mistralAdapter.parseNetwork(
+    chatUrl,
+    stream,
+    "text/plain",
+    JSON.stringify({ messages: [{ role: "user", content: "Hi" }] }),
+  );
+  assert.equal(streamed.external_id, "mis-1");
+  assert.equal(streamed.messages[1].thinking_markdown, "Let me think.");
+  assert.equal(streamed.messages[1].content_markdown, "Hello Mistral!");
+
+  const trpcUrl = new URL("https://chat.mistral.ai/api/trpc/chat.get");
+  assert.equal(adapters.mistralAdapter.matchesNetwork(trpcUrl, "GET"), true);
+  const [trpc] = adapters.mistralAdapter.parseNetwork(
+    trpcUrl,
+    JSON.stringify({
+      result: {
+        data: {
+          json: {
+            id: "mis-trpc-1",
+            title: "tRPC chat",
+            messages: [{ id: "m1", role: "user", content: "Test" }],
+          },
+        },
+      },
+    }),
+    "application/json",
+  );
+  assert.equal(trpc.external_id, "mis-trpc-1");
+});
+
+test("P2.1 perplexity emits both user and assistant when entry has query_str and blocks", () => {
+  const url = new URL("https://www.perplexity.ai/rest/thread/my-slug");
+  assert.equal(adapters.perplexityAdapter.matchesNetwork(url, "GET"), true);
+  const [payload] = adapters.perplexityAdapter.parseNetwork(
+    url,
+    JSON.stringify({
+      thread_id: "pplx-1",
+      entries: [
+        {
+          entry_uuid: "e1",
+          query_str: "What is Rust?",
+          blocks: [{ markdown_block: { answer: "A systems language." } }],
+        },
+      ],
+    }),
+    "application/json",
+  );
+  assert.equal(payload.messages.length, 2);
+  assert.equal(payload.messages[0].role, "user");
+  assert.equal(payload.messages[0].content_markdown, "What is Rust?");
+  assert.equal(payload.messages[1].role, "assistant");
+  assert.equal(payload.messages[1].content_markdown, "A systems language.");
+  assert.equal(payload.messages[1].external_parent_id, payload.messages[0].external_message_id);
+
+  const askUrl = new URL("https://www.perplexity.ai/rest/sse/perplexity_ask");
+  const sse = 'data: {"backend_uuid":"pplx-sse","blocks":[{"markdown_block":{"chunks":["Hi"," there"]}}]}';
+  const [ask] = adapters.perplexityAdapter.parseNetwork(
+    askUrl,
+    sse,
+    "text/event-stream",
+    JSON.stringify({ query: "Greet me" }),
+  );
+  assert.equal(ask.external_id, "pplx-sse");
+  assert.equal(ask.messages[1].content_markdown, "Hi there");
+});
+
+test("P2.1 copilot supports /history results and WS frames", () => {
+  const histUrl = new URL("https://copilot.microsoft.com/c/api/conversations/cop-1/history");
+  assert.equal(adapters.copilotAdapter.matchesNetwork(histUrl, "GET"), true);
+  const [hist] = adapters.copilotAdapter.parseNetwork(
+    histUrl,
+    JSON.stringify({
+      results: [
+        { id: "c1", author: "user", text: "Hello" },
+        { id: "c2", author: "bot", text: "World" },
+      ],
+    }),
+    "application/json",
+  );
+  assert.equal(hist.external_id, "cop-1");
+  assert.equal(hist.messages.length, 2);
+
+  const wsUrl = new URL("wss://copilot.microsoft.com/c/api/chat");
+  assert.equal(adapters.copilotAdapter.matchesNetwork(wsUrl, "WS"), true);
+  const wsBody = [
+    JSON.stringify({ event: "appendText", text: "Hi ", conversationId: "cop-ws" }),
+    JSON.stringify({ event: "appendText", text: "Copilot!", conversationId: "cop-ws" }),
+  ].join("\n");
+  const [ws] = adapters.copilotAdapter.parseNetwork(
+    wsUrl,
+    wsBody,
+    "application/x-ndjson",
+    JSON.stringify({ prompt: "Say hi" }),
+  );
+  assert.equal(ws.external_id, "cop-ws");
+  assert.equal(ws.messages[1].content_markdown, "Hi Copilot!");
+});
+
+test("P2.1 character_ai supports Neo /turns/ with sibling candidates and WS", () => {
+  const url = new URL("https://neo.character.ai/turns/cai-chat-1/");
+  assert.equal(adapters.characterAiAdapter.matchesNetwork(url, "GET"), true);
+  const [payload] = adapters.characterAiAdapter.parseNetwork(
+    url,
+    JSON.stringify({
+      turns: [
+        {
+          turn_key: { chat_id: "cai-chat-1", turn_id: "t1" },
+          author: { is_human: true, name: "User" },
+          candidates: [{ candidate_id: "u0", raw_content: "Hi!" }],
+          primary_candidate_id: "u0",
+          create_time: "2025-01-02T10:00:00Z",
+        },
+        {
+          turn_key: { chat_id: "cai-chat-1", turn_id: "t2" },
+          author: { is_human: false, name: "HelperBot" },
+          candidates: [
+            { candidate_id: "a1", raw_content: "Hello!" },
+            { candidate_id: "a2", raw_content: "Greetings!" },
+          ],
+          primary_candidate_id: "a1",
+          create_time: "2025-01-02T10:00:01Z",
+        },
+      ],
+    }),
+    "application/json",
+  );
+  assert.equal(payload.messages.length, 3);
+  assert.equal(payload.messages[1].external_parent_id, "t1");
+  assert.equal(payload.messages[2].external_parent_id, "t1");
+
+  const wsUrl = new URL("wss://neo.character.ai/ws/");
+  assert.equal(adapters.characterAiAdapter.matchesNetwork(wsUrl, "WS"), true);
+  const wsBody = JSON.stringify({
+    turn: {
+      turn_key: { chat_id: "cai-ws" },
+      primary_candidate_id: "c1",
+      candidates: [{ candidate_id: "c1", raw_content: "Live reply" }],
+    },
+  });
+  const [ws] = adapters.characterAiAdapter.parseNetwork(wsUrl, wsBody, "application/x-ndjson");
+  assert.equal(ws.external_id, "cai-ws");
+  assert.equal(ws.messages[0].content_markdown, "Live reply");
+});
+
+test("P2.1 meta_ai strips XSSI prefix, parses form variables, and reads imagine_card", () => {
+  const url = new URL("https://www.meta.ai/api/graphql/");
+  const body =
+    "for (;;);" +
+    JSON.stringify({
+      data: {
+        xab_abra_conversation: {
+          id: "meta-1",
+          messages: {
+            edges: [
+              {
+                node: {
+                  __typename: "AssistantMessage",
+                  id: "mn1",
+                  branchPath: "0",
+                  content: "Here is your image",
+                  imagine_card: { uri: "https://scontent.xx.fbcdn.net/img.jpg" },
+                },
+              },
+            ],
+          },
+        },
+      },
+    });
+  const reqBody = new URLSearchParams({
+    variables: JSON.stringify({ conversationId: "meta-1" }),
+  }).toString();
+  const [payload] = adapters.metaAiAdapter.parseNetwork(url, body, "application/json", reqBody);
+  assert.equal(payload.external_id, "meta-1");
+  assert.equal(payload.messages[0].assets.length, 1);
+  assert.equal(payload.messages[0].assets[0].source_url, "https://scontent.xx.fbcdn.net/img.jpg");
+});
+
+test("P2.1 poe traverses chatOfCode and handles WS frames", () => {
+  const gqlUrl = new URL("https://poe.com/api/gql_POST");
+  const [gql] = adapters.poeAdapter.parseNetwork(
+    gqlUrl,
+    JSON.stringify({
+      data: {
+        node: {
+          chatOfCode: {
+            chatId: "poe-code-1",
+            title: "Code chat",
+            messagesConnection: {
+              edges: [{ node: { messageId: "pm1", author: "human", text: "Ping" } }],
+            },
+          },
+        },
+      },
+    }),
+    "application/json",
+  );
+  assert.equal(gql.external_id, "poe-code-1");
+
+  const wsUrl = new URL("wss://tch123.tch.poe.com/up/chan/updates");
+  assert.equal(adapters.poeAdapter.matchesNetwork(wsUrl, "WS"), true);
+  const wsBody = JSON.stringify({
+    messages: [
+      JSON.stringify({
+        payload: {
+          data: { messageAdded: { chatId: "poe-ws-1", messageId: "pw1", author: "bot", text: "Pong" } },
+        },
+      }),
+    ],
+  });
+  const [ws] = adapters.poeAdapter.parseNetwork(wsUrl, wsBody, "application/x-ndjson");
+  assert.equal(ws.external_id, "poe-ws-1");
+  assert.equal(ws.messages[0].content_markdown, "Pong");
+});
+
+test("P2.1 kimi supports GET messages in chronological order and Connect-RPC framing", () => {
+  const getUrl = new URL("https://kimi.moonshot.cn/api/chat/kimi-get-1/messages");
+  assert.equal(adapters.kimiAdapter.matchesNetwork(getUrl, "GET"), true);
+  const [payload] = adapters.kimiAdapter.parseNetwork(
+    getUrl,
+    JSON.stringify({
+      messages: [
+        { id: "k1", role: "user", content: "First", create_time: 1000 },
+        { id: "k2", role: "assistant", content: "Second", create_time: 2000 },
+      ],
+    }),
+    "application/json",
+  );
+  assert.equal(payload.messages[0].content_markdown, "First");
+  assert.equal(payload.messages[1].content_markdown, "Second");
+
+  const rpcUrl = new URL("https://kimi.moonshot.cn/apiv2/kimi.gateway.chat.v1.ChatService/ListMessages");
+  const json = JSON.stringify({
+    chat_id: "kimi-rpc-1",
+    messages: [{ id: "kr1", role: "user", content: "RPC hello" }],
+  });
+  const framed = "\x00\x00\x00\x00\x01" + json;
+  const [rpc] = adapters.kimiAdapter.parseNetwork(rpcUrl, framed, "application/connect+json");
+  assert.equal(rpc.external_id, "kimi-rpc-1");
+});
+
+test("P2.1 pi matches /api/chat/history", () => {
+  const url = new URL("https://pi.ai/api/chat/history?conversation=pi-hist-1");
+  assert.equal(adapters.piAdapter.matchesNetwork(url, "GET"), true);
+  const [payload] = adapters.piAdapter.parseNetwork(
+    url,
+    JSON.stringify({
+      messages: [
+        { id: "p1", role: "user", text: "Hi Pi" },
+        { id: "p2", role: "assistant", text: "Hello!" },
+      ],
+    }),
+    "application/json",
+  );
+  assert.equal(payload.external_id, "pi-hist-1");
+  assert.equal(payload.messages.length, 2);
+});
+
+test("P2.1 zai handles delta_content phase thinking and chatglm backend-api", () => {
+  const streamUrl = new URL("https://chat.z.ai/api/v2/chat/completions");
+  const sse = [
+    'data: {"data":{"phase":"thinking","delta_content":"Reasoning..."}}',
+    'data: {"data":{"phase":"answer","delta_content":"Final."}}',
+  ].join("\n");
+  const [streamed] = adapters.zaiAdapter.parseNetwork(
+    streamUrl,
+    sse,
+    "text/event-stream",
+    JSON.stringify({ chat_id: "zai-2", prompt: "Q" }),
+  );
+  assert.equal(streamed.messages[1].thinking_markdown, "Reasoning...");
+  assert.equal(streamed.messages[1].content_markdown, "Final.");
+
+  const glmUrl = new URL("https://chatglm.cn/chatglm/backend-api/assistant/conversation/glm-1");
+  assert.equal(adapters.zaiAdapter.matchesNetwork(glmUrl, "GET"), true);
+});
+
+test("P2.1 you_com reads cid query parameter and qwen handles delta.phase think", () => {
+  const youUrl = new URL("https://you.com/api/streamingSearch?q=test&cid=you-cid-9");
+  assert.equal(adapters.youComAdapter.matchesNetwork(youUrl, "GET"), true);
+  const [you] = adapters.youComAdapter.parseNetwork(
+    youUrl,
+    'data: {"youChatToken":"Hello You"}',
+    "text/event-stream",
+  );
+  assert.equal(you.external_id, "you-cid-9");
+  assert.equal(you.messages[1].content_markdown, "Hello You");
+
+  const qwenUrl = new URL("https://chat.qwen.ai/api/v2/chat/completions");
+  const qwenSse = [
+    'data: {"chat_id":"qwen-t-1","choices":[{"delta":{"phase":"think","content":"Plan"}}]}',
+    'data: {"chat_id":"qwen-t-1","choices":[{"delta":{"phase":"answer","content":"Result"}}]}',
+  ].join("\n");
+  const [qwen] = adapters.qwenAdapter.parseNetwork(
+    qwenUrl,
+    qwenSse,
+    "text/event-stream",
+    JSON.stringify({ messages: [{ role: "user", content: "Do it" }] }),
+  );
+  assert.equal(qwen.external_id, "qwen-t-1");
+  assert.equal(qwen.messages[1].thinking_markdown, "Plan");
+  assert.equal(qwen.messages[1].content_markdown, "Result");
+});

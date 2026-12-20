@@ -18,7 +18,9 @@ use crate::ingest::{
     AssetType, IngestAssetRef, IngestConversationPayload, IngestMessage, MessageRole, Platform,
     PreparedAsset, PreparedAssetContent, SourceType,
 };
-use crate::util::{parse_rfc3339_millis, truncate_title};
+use std::io::Read;
+
+use crate::util::{parse_rfc3339_millis, sha256_hex, truncate_title};
 use crate::vault::Vault;
 
 use super::html::html_to_markdown;
@@ -28,46 +30,59 @@ use super::{
 };
 
 const MAX_ACTIVITY_BYTES: u64 = 512 * 1024 * 1024;
+const PEEK_BYTES: usize = 64 * 1024;
 
 pub fn import(path: &Path, vault: &Vault) -> Result<ImportReport> {
     let (root, activity_file) = locate(path)?;
     let mut report = ImportReport::new(Platform::Gemini, &activity_file);
 
-    let value = read_json_file(&activity_file)?;
-    let entries = value.as_array().ok_or_else(|| {
-        ChatistoryError::InvalidPayload(format!(
-            "{} must contain a JSON array of activity entries",
-            activity_file.display()
-        ))
-    })?;
+    let is_html = activity_file
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
 
-    let mut groups: Vec<ActivityGroup> = Vec::new();
-    let mut group_index: HashMap<String, usize> = HashMap::new();
+    let groups: Vec<ActivityGroup> = if is_html {
+        let html = std::fs::read_to_string(&activity_file)
+            .map_err(|error| ChatistoryError::io(&activity_file, error))?;
+        parse_html_activity(&html)
+    } else {
+        let value = read_json_file(&activity_file)?;
+        let entries = value.as_array().ok_or_else(|| {
+            ChatistoryError::InvalidPayload(format!(
+                "{} must contain a JSON array of activity entries",
+                activity_file.display()
+            ))
+        })?;
 
-    for (index, entry) in entries.iter().enumerate() {
-        let Some(object) = entry.as_object() else {
-            continue;
-        };
-        if !is_gemini_entry(object) {
-            continue;
-        }
+        let mut groups: Vec<ActivityGroup> = Vec::new();
+        let mut group_index: HashMap<String, usize> = HashMap::new();
 
-        let key = conversation_key(object, index);
-        let activity = match parse_activity(object) {
-            Some(activity) => activity,
-            None => continue,
-        };
+        for entry in entries {
+            let Some(object) = entry.as_object() else {
+                continue;
+            };
+            if !is_gemini_entry(object) {
+                continue;
+            }
 
-        let slot = *group_index.entry(key.clone()).or_insert_with(|| {
-            let position = groups.len();
-            groups.push(ActivityGroup {
-                key,
-                entries: Vec::new(),
+            let key = conversation_key(object);
+            let activity = match parse_activity(object) {
+                Some(activity) => activity,
+                None => continue,
+            };
+
+            let slot = *group_index.entry(key.clone()).or_insert_with(|| {
+                let position = groups.len();
+                groups.push(ActivityGroup {
+                    key,
+                    entries: Vec::new(),
+                });
+                position
             });
-            position
-        });
-        groups[slot].entries.push(activity);
-    }
+            groups[slot].entries.push(activity);
+        }
+        groups
+    };
 
     for group in groups {
         report.conversations_seen += 1;
@@ -94,14 +109,20 @@ pub(crate) fn locate(path: &Path) -> Result<(PathBuf, PathBuf)> {
         return Err(ChatistoryError::NotFound(path.display().to_string()));
     }
 
-    let direct = path.join("MyActivity.json");
-    if direct.is_file() {
-        return Ok((path.to_path_buf(), direct));
+    for name in ["MyActivity.json", "MyActivity.html"] {
+        let direct = path.join(name);
+        if direct.is_file() {
+            return Ok((path.to_path_buf(), direct));
+        }
     }
 
     let mut fallback: Option<PathBuf> = None;
     for entry in WalkDir::new(path).max_depth(6).into_iter().flatten() {
-        if !entry.file_type().is_file() || entry.file_name() != "MyActivity.json" {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let file_name = entry.file_name();
+        if file_name != "MyActivity.json" && file_name != "MyActivity.html" {
             continue;
         }
         let candidate = entry.path().to_path_buf();
@@ -120,7 +141,7 @@ pub(crate) fn locate(path: &Path) -> Result<(PathBuf, PathBuf)> {
             Ok((root, found))
         }
         None => Err(ChatistoryError::NotFound(format!(
-            "MyActivity.json inside {}",
+            "MyActivity.json or MyActivity.html inside {}",
             path.display()
         ))),
     }
@@ -133,10 +154,14 @@ fn file_mentions_gemini(path: &Path) -> bool {
     if metadata.len() > MAX_ACTIVITY_BYTES {
         return false;
     }
-    let Ok(contents) = std::fs::read_to_string(path) else {
+    let Ok(file) = std::fs::File::open(path) else {
         return false;
     };
-    let lower = contents.to_ascii_lowercase();
+    let mut buf = Vec::with_capacity(PEEK_BYTES);
+    if file.take(PEEK_BYTES as u64).read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    let lower = String::from_utf8_lossy(&buf).to_ascii_lowercase();
     lower.contains("gemini apps") || lower.contains("gemini.google.com")
 }
 
@@ -179,7 +204,7 @@ fn is_gemini_entry(entry: &Map<String, Value>) -> bool {
     false
 }
 
-fn conversation_key(entry: &Map<String, Value>, index: usize) -> String {
+fn conversation_key(entry: &Map<String, Value>) -> String {
     if let Some(url) = entry.get("titleUrl").and_then(Value::as_str) {
         let trimmed = url.trim();
         if let Some(rest) = trimmed.split("/app/").nth(1) {
@@ -192,11 +217,20 @@ fn conversation_key(entry: &Map<String, Value>, index: usize) -> String {
                 return key.to_string();
             }
         }
-        if !trimmed.is_empty() {
+        // Never collapse unrelated entries sharing the bare Gemini root URL.
+        let bare = trimmed.trim_end_matches('/');
+        if !bare.is_empty()
+            && bare != "https://gemini.google.com"
+            && bare != "https://gemini.google.com/app"
+            && bare != "http://gemini.google.com"
+        {
             return trimmed.to_string();
         }
     }
-    format!("activity-{index}")
+    let title = entry.get("title").and_then(Value::as_str).unwrap_or("");
+    let time = entry.get("time").and_then(Value::as_str).unwrap_or("");
+    let digest = sha256_hex(format!("{title}\0{time}").as_bytes());
+    format!("takeout-{}", &digest[..16])
 }
 
 fn parse_activity(entry: &Map<String, Value>) -> Option<ParsedActivity> {
@@ -212,12 +246,16 @@ fn parse_activity(entry: &Map<String, Value>) -> Option<ParsedActivity> {
         .map(strip_prompt_prefix)
         .unwrap_or_default();
 
-    let response = render_response(
-        entry
-            .get("response")
-            .or_else(|| entry.get("description"))
-            .or_else(|| entry.get("details")),
-    );
+    // Real Google Takeout `MyActivity.json` stores Gemini answers in `safeHtmlItem[].html`.
+    let mut response = render_response(entry.get("safeHtmlItem"));
+    if response.trim().is_empty() {
+        response = render_response(
+            entry
+                .get("response")
+                .or_else(|| entry.get("description"))
+                .or_else(|| entry.get("details")),
+        );
+    }
 
     let media = extract_media(entry);
 
@@ -231,6 +269,89 @@ fn parse_activity(entry: &Map<String, Value>) -> Option<ParsedActivity> {
         response,
         media,
     })
+}
+
+fn parse_html_activity(html: &str) -> Vec<ActivityGroup> {
+    let mut groups: Vec<ActivityGroup> = Vec::new();
+    let mut group_index: HashMap<String, usize> = HashMap::new();
+
+    for cell in html.split("class=\"outer-cell").skip(1) {
+        let prompt = cell
+            .find("Prompted ")
+            .map(|start| {
+                let slice = &cell[start..];
+                let end = slice.find("<br").or_else(|| slice.find("</div>")).unwrap_or(slice.len());
+                strip_prompt_prefix(&html_to_markdown(&slice[..end]))
+            })
+            .unwrap_or_default();
+        if prompt.trim().is_empty() {
+            continue;
+        }
+
+        // Extract conversation id from `/app/<id>` links if present.
+        let key = cell
+            .find("gemini.google.com/app/")
+            .and_then(|pos| {
+                let rest = &cell[pos + "gemini.google.com/app/".len()..];
+                let id_end = rest
+                    .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+                    .unwrap_or(rest.len());
+                let id = rest[..id_end].trim();
+                (!id.is_empty()).then(|| id.to_string())
+            })
+            .unwrap_or_else(|| {
+                let digest = sha256_hex(prompt.as_bytes());
+                format!("takeout-html-{}", &digest[..16])
+            });
+
+        // Response body typically follows the prompt line inside the content cell.
+        let response = cell
+            .find("Prompted ")
+            .and_then(|start| {
+                let after = &cell[start..];
+                let sep = after.find("<br>").or_else(|| after.find("<br/>"))?;
+                let body = &after[sep + 4..];
+                let end = body.find("</div>").unwrap_or(body.len());
+                let md = html_to_markdown(&body[..end]);
+                (!md.trim().is_empty()).then_some(md)
+            })
+            .unwrap_or_default();
+
+        // Collect attached media references (`<img src="...">`).
+        let mut media = Vec::new();
+        let mut scan = cell;
+        while let Some(pos) = scan.find("<img ") {
+            scan = &scan[pos + 5..];
+            let end = scan.find('>').unwrap_or(scan.len());
+            let attrs = &scan[..end];
+            if let Some(src_pos) = attrs.find("src=\"") {
+                let val = &attrs[src_pos + 5..];
+                if let Some(q) = val.find('"') {
+                    let src = val[..q].trim();
+                    if !src.is_empty() && !src.starts_with("http") && !media.contains(&src.to_string()) {
+                        media.push(src.to_string());
+                    }
+                }
+            }
+        }
+
+        let slot = *group_index.entry(key.clone()).or_insert_with(|| {
+            let pos = groups.len();
+            groups.push(ActivityGroup {
+                key,
+                entries: Vec::new(),
+            });
+            pos
+        });
+        groups[slot].entries.push(ParsedActivity {
+            time: 0,
+            prompt,
+            response,
+            media,
+        });
+    }
+
+    groups
 }
 
 fn strip_prompt_prefix(title: &str) -> String {
@@ -279,7 +400,15 @@ fn render_response(value: Option<&Value>) -> String {
 
 fn extract_media(entry: &Map<String, Value>) -> Vec<String> {
     let mut names = Vec::new();
-    for field in ["attachments", "media", "files"] {
+    if let Some(img) = entry
+        .get("imageFile")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        names.push(img.to_string());
+    }
+    for field in ["attachedFiles", "attachments", "media", "files"] {
         let Some(items) = entry.get(field).and_then(Value::as_array) else {
             continue;
         };
@@ -287,7 +416,8 @@ fn extract_media(entry: &Map<String, Value>) -> Vec<String> {
             let name = match item {
                 Value::String(name) => Some(name.trim().to_string()),
                 Value::Object(object) => object
-                    .get("filename")
+                    .get("exportName")
+                    .or_else(|| object.get("filename"))
                     .or_else(|| object.get("file_name"))
                     .or_else(|| object.get("name"))
                     .and_then(Value::as_str)

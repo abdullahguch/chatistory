@@ -9,6 +9,7 @@ import {
   cleanTitle,
   finalizeWebPayload,
   normalizeWebMessages,
+  parseJsonLines,
   toEpochMillis,
   tryParseJson,
 } from "./web";
@@ -46,7 +47,7 @@ function findConnection(value: unknown, depth = 0): PoeConnection | null {
     return { edges: value.edges, chat: value };
   }
 
-  for (const key of ["chatOfMessage", "chatOfBot", "chat", "data", "message"]) {
+  for (const key of ["chatOfMessage", "chatOfBot", "chatOfCode", "chat", "data", "message", "node"]) {
     const nested = value[key];
     if (!isRecord(nested)) continue;
     const found = findConnection(nested, depth + 1);
@@ -57,6 +58,7 @@ function findConnection(value: unknown, depth = 0): PoeConnection | null {
 
 function chatMeta(chat: Record<string, unknown>): Record<string, unknown> {
   if (isRecord(chat.chat)) return chat.chat;
+  if (isRecord(chat.chatOfCode)) return chat.chatOfCode;
   if (isRecord(chat.chatOfBot)) return chat.chatOfBot;
   return chat;
 }
@@ -144,6 +146,18 @@ function captureFromDom(
   doc: Document,
   location: Location,
 ): IngestConversationPayload | null {
+  try {
+    const nextDataEl = doc.getElementById("__NEXT_DATA__");
+    if (nextDataEl?.textContent) {
+      const parsed = tryParseJson(nextDataEl.textContent.trim());
+      if (isRecord(parsed) && isRecord(parsed.props) && isRecord(parsed.props.pageProps)) {
+        const fromNext = normalizeGraphql(parsed.props.pageProps);
+        if (fromNext) return fromNext;
+      }
+    }
+  } catch {
+    // Fall through to DOM capture.
+  }
   return captureDomConversation(doc, location, {
     platform: "poe",
     idPattern: /\/(?:chat|chats)\/([0-9a-zA-Z_-]{4,})/,
@@ -152,14 +166,60 @@ function captureFromDom(
   });
 }
 
+function parseWsPayloads(bodyText: string): IngestConversationPayload[] {
+  const payloads: IngestConversationPayload[] = [];
+  const seen = new Set<string>();
+  for (const frame of parseJsonLines(bodyText)) {
+    if (!isRecord(frame)) continue;
+    const nestedMessages = Array.isArray(frame.messages) ? frame.messages : [frame];
+    for (const rawMsg of nestedMessages) {
+      const msgObj =
+        typeof rawMsg === "string" ? tryParseJson(rawMsg.trim()) : rawMsg;
+      if (!isRecord(msgObj)) continue;
+      const candidate = normalizeGraphql(msgObj);
+      if (candidate && !seen.has(candidate.external_id)) {
+        seen.add(candidate.external_id);
+        payloads.push(candidate);
+        continue;
+      }
+      const data = isRecord(msgObj.payload) && isRecord(msgObj.payload.data)
+        ? msgObj.payload.data
+        : isRecord(msgObj.data)
+          ? msgObj.data
+          : null;
+      const added = data && isRecord(data.messageAdded) ? data.messageAdded : null;
+      if (added) {
+        const chatId =
+          asString(added.chatId) ||
+          asString(added.chatCode) ||
+          asString(isRecord(added.chatOfMessage) ? added.chatOfMessage.chatId : "");
+        if (chatId && !seen.has(chatId)) {
+          const single = normalizePoeMessages([added], { chatId }, chatId);
+          if (single) {
+            seen.add(chatId);
+            payloads.push(single);
+          }
+        }
+      }
+    }
+  }
+  return payloads;
+}
+
 export const poeAdapter: Adapter = {
   platform: "poe",
   matchesNetwork(url, method) {
-    if (method.toUpperCase() !== "POST") return false;
-    return /^\/api\/gql(?:_POST|_GET)?\/?$/.test(url.pathname);
+    const upper = method.toUpperCase();
+    if (upper === "WS") return /tch\.poe\.com|\/up\//i.test(`${url.hostname}${url.pathname}`);
+    if (upper === "GET") return /^\/api\/gql_GET\/?$/.test(url.pathname);
+    if (upper === "POST") return /^\/api\/gql(?:_POST|_GET)?\/?$/.test(url.pathname);
+    return false;
   },
-  parseNetwork(_url, bodyText, _contentType, requestBody) {
+  parseNetwork(url, bodyText, _contentType, requestBody) {
     try {
+      if (/tch\.poe\.com|\/up\//i.test(`${url.hostname}${url.pathname}`)) {
+        return parseWsPayloads(bodyText);
+      }
       const parsed = tryParseJson(bodyText.trim());
       if (parsed === undefined) return [];
       const payload = normalizeGraphql(parsed, requestBody);

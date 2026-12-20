@@ -1,4 +1,4 @@
-import { build } from "esbuild";
+import { build, context } from "esbuild";
 import { cp, mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -79,9 +79,8 @@ async function run() {
   await copyStatic();
   for (const options of builds) {
     if (watch) {
-      void build(options).catch((error) => {
-        console.error(error);
-      });
+      const ctx = await context(options);
+      await ctx.watch();
     } else {
       await build(options);
     }

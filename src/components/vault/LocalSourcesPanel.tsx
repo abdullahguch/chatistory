@@ -197,7 +197,13 @@ export function LocalSourcesPanel({
           <h3 className="text-[11px] font-medium uppercase tracking-[0.12em] text-slate-500">
             Bulk import archive
           </h3>
-          <div className="mt-2 grid gap-2 md:grid-cols-[minmax(0,200px)_1fr_auto]">
+          <form
+            className="mt-2 grid gap-2 md:grid-cols-[minmax(0,200px)_1fr_auto]"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void runImport();
+            }}
+          >
             <select
               className="rounded-xl border border-white/10 bg-black/25 px-3 py-2 text-xs text-slate-200 outline-none focus:border-accent/60"
               value={platform}
@@ -220,9 +226,8 @@ export function LocalSourcesPanel({
               aria-label="Export file or folder path"
             />
             <button
-              type="button"
+              type="submit"
               className="vault-button-ghost justify-center px-3 py-2 text-xs"
-              onClick={() => void runImport()}
               disabled={!vaultOpen || importing || path.trim().length === 0}
             >
               {importing ? (
@@ -232,7 +237,7 @@ export function LocalSourcesPanel({
               )}
               {importing ? "Importing…" : "Import"}
             </button>
-          </div>
+          </form>
           <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
             {vaultOpen
               ? "Point at the extracted export folder (or its main JSON file). Re-importing the same archive is safe and idempotent."

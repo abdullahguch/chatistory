@@ -154,7 +154,13 @@ export function platformFromUrl(rawUrl: string | undefined | null): ExtensionPla
   if (host === "copilot.microsoft.com") return "copilot";
   if (host === "perplexity.ai" || host === "www.perplexity.ai") return "perplexity";
   if (host === "pi.ai" || host === "www.pi.ai") return "pi";
-  if (host === "character.ai" || host === "www.character.ai" || host === "beta.character.ai") {
+  if (
+    host === "character.ai" ||
+    host === "www.character.ai" ||
+    host === "plus.character.ai" ||
+    host === "neo.character.ai" ||
+    host === "beta.character.ai"
+  ) {
     return "character_ai";
   }
   if (host === "you.com" || host === "www.you.com") return "you_com";
@@ -191,7 +197,7 @@ const RESERVED_CONVERSATION_IDS = new Set([
 
 /** Path patterns that identify a conversation URL per web platform. */
 export const CONVERSATION_LINK_PATTERNS: Record<ExtensionPlatform, RegExp> = {
-  chatgpt: /^\/c\/([^/?#]+)\/?$/,
+  chatgpt: /^(?:\/g\/[^/?#]+)?\/c\/([^/?#]+)\/?$/,
   claude: /^\/chat\/([^/?#]+)\/?$/,
   gemini: /^(?:\/u\/\d+)?\/app\/([^/?#]+)\/?$/,
   grok: /^\/(?:c|chat|conversations?)\/([^/?#]+)\/?$/,
@@ -209,9 +215,14 @@ export const CONVERSATION_LINK_PATTERNS: Record<ExtensionPlatform, RegExp> = {
   you_com: /^\/chat\/([^/?#]+)\/?$/,
 };
 
-function isConversationId(value: string): boolean {
+function isConversationId(value: string, allowDots = false): boolean {
   if (value.length < 4 || value.length > 160) return false;
-  if (!/^[A-Za-z0-9_-]+$/.test(value)) return false;
+  if (allowDots) {
+    if (value.startsWith(".") || value.endsWith(".") || value.includes("..")) return false;
+    if (!/^[A-Za-z0-9_.-]+$/.test(value)) return false;
+  } else if (!/^[A-Za-z0-9_-]+$/.test(value)) {
+    return false;
+  }
   return !RESERVED_CONVERSATION_IDS.has(value.toLowerCase());
 }
 
@@ -246,12 +257,19 @@ export function conversationUrlFromHref(
     return `${url.origin}/i/grok?conversation=${encodeURIComponent(id)}`;
   }
 
+  // You.com also encodes chat threads via `?cid=` on `/search`.
+  if (platform === "you_com" && url.pathname === "/search") {
+    const cid = url.searchParams.get("cid") ?? "";
+    if (!isConversationId(cid)) return null;
+    return `${url.origin}/search?cid=${encodeURIComponent(cid)}`;
+  }
+
   const pattern = CONVERSATION_LINK_PATTERNS[platform];
   if (!pattern) return null;
   const match = pattern.exec(url.pathname);
   if (!match) return null;
   const id = match[1] ?? "";
-  if (!isConversationId(id)) return null;
+  if (!isConversationId(id, platform === "perplexity")) return null;
   const path = url.pathname.replace(/\/+$/, "");
   return `${url.origin}${path}`;
 }

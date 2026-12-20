@@ -68,43 +68,53 @@ export async function listChatGptConversationUrls(
       ? session.accessToken
       : "";
   if (!accessToken) return [];
+  const accountId =
+    isRecord(session) && isRecord(session.account) && typeof session.account.id === "string"
+      ? session.account.id
+      : "";
+
+  const headers: Record<string, string> = {
+    accept: "application/json",
+    authorization: `Bearer ${accessToken}`,
+  };
+  if (accountId) headers["ChatGPT-Account-Id"] = accountId;
 
   const urls: string[] = [];
   const seen = new Set<string>();
-  let offset = 0;
-  for (let page = 0; page < 100 && urls.length < MAX_BULK_URLS; page += 1) {
-    const data = await fetchJson(
-      doFetch,
-      `${base.origin}/backend-api/conversations?offset=${offset}&limit=100&order=updated`,
-      {
-        headers: {
-          accept: "application/json",
-          authorization: `Bearer ${accessToken}`,
-        },
-      },
-    );
-    if (!isRecord(data)) break;
-    const items = Array.isArray(data.items) ? data.items : [];
-    if (items.length === 0) break;
-
-    let added = 0;
-    for (const item of items) {
-      if (!isRecord(item) || typeof item.id !== "string") continue;
-      const canonical = conversationUrlFromHref(
-        "chatgpt",
-        `${base.origin}/c/${item.id}`,
-        baseHref,
+  for (const archived of [false, true]) {
+    let offset = 0;
+    for (let page = 0; page < 100 && urls.length < MAX_BULK_URLS; page += 1) {
+      const query = archived
+        ? `offset=${offset}&limit=100&order=updated&is_archived=true`
+        : `offset=${offset}&limit=100&order=updated`;
+      const data = await fetchJson(
+        doFetch,
+        `${base.origin}/backend-api/conversations?${query}`,
+        { headers },
       );
-      if (canonical && !seen.has(canonical)) {
-        seen.add(canonical);
-        urls.push(canonical);
-        added += 1;
+      if (!isRecord(data)) break;
+      const items = Array.isArray(data.items) ? data.items : [];
+      if (items.length === 0) break;
+
+      let added = 0;
+      for (const item of items) {
+        if (!isRecord(item) || typeof item.id !== "string") continue;
+        const canonical = conversationUrlFromHref(
+          "chatgpt",
+          `${base.origin}/c/${item.id}`,
+          baseHref,
+        );
+        if (canonical && !seen.has(canonical)) {
+          seen.add(canonical);
+          urls.push(canonical);
+          added += 1;
+        }
       }
+      offset += items.length;
+      const total = typeof data.total === "number" ? data.total : null;
+      if (total !== null && offset >= total) break;
+      if (added === 0) break;
     }
-    offset += items.length;
-    const total = typeof data.total === "number" ? data.total : null;
-    if (total !== null && offset >= total) break;
-    if (added === 0) break;
   }
   return urls;
 }
@@ -183,6 +193,107 @@ export async function listClaudeConversationUrls(
   return urls;
 }
 
+export async function listGrokConversationUrls(
+  baseHref: string,
+  fetchImpl?: FetchLike,
+): Promise<string[]> {
+  let base: URL;
+  try {
+    base = new URL(baseHref);
+  } catch {
+    return [];
+  }
+  if (base.hostname.includes("x.com") || base.hostname.includes("twitter.com")) {
+    return [];
+  }
+  const doFetch: FetchLike = fetchImpl ?? ((input, init) => fetch(input, init));
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  let nextPageToken = "";
+  for (let page = 0; page < 50 && urls.length < MAX_BULK_URLS; page += 1) {
+    const query = nextPageToken
+      ? `?pageSize=100&pageToken=${encodeURIComponent(nextPageToken)}`
+      : "?pageSize=100";
+    const data = await fetchJson(
+      doFetch,
+      `${base.origin}/rest/app-chat/conversations${query}`,
+      { headers: { accept: "application/json" } },
+    );
+    if (!isRecord(data)) break;
+    const items = Array.isArray(data.conversations) ? data.conversations : [];
+    if (items.length === 0) break;
+    for (const item of items) {
+      if (!isRecord(item)) continue;
+      const id =
+        typeof item.conversationId === "string"
+          ? item.conversationId
+          : typeof item.id === "string"
+            ? item.id
+            : "";
+      if (!id) continue;
+      const canonical = conversationUrlFromHref("grok", `${base.origin}/c/${id}`, baseHref);
+      if (canonical && !seen.has(canonical)) {
+        seen.add(canonical);
+        urls.push(canonical);
+      }
+    }
+    nextPageToken = typeof data.nextPageToken === "string" ? data.nextPageToken : "";
+    if (!nextPageToken) break;
+  }
+  return urls;
+}
+
+export async function listDeepSeekConversationUrls(
+  baseHref: string,
+  fetchImpl?: FetchLike,
+): Promise<string[]> {
+  let base: URL;
+  try {
+    base = new URL(baseHref);
+  } catch {
+    return [];
+  }
+  const doFetch: FetchLike = fetchImpl ?? ((input, init) => fetch(input, init));
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  let cursor = "";
+  for (let page = 0; page < 50 && urls.length < MAX_BULK_URLS; page += 1) {
+    const query = cursor ? `?cursor=${encodeURIComponent(cursor)}&lte_cursor.pinned=false` : "?lte_cursor.pinned=false";
+    const data = await fetchJson(
+      doFetch,
+      `${base.origin}/api/v0/chat_session/fetch_page${query}`,
+      { headers: { accept: "application/json" } },
+    );
+    if (!isRecord(data)) break;
+    const biz =
+      isRecord(data.data) && isRecord(data.data.biz_data)
+        ? data.data.biz_data
+        : isRecord(data.biz_data)
+          ? data.biz_data
+          : data;
+    const items = Array.isArray(biz.chat_sessions) ? biz.chat_sessions : [];
+    if (items.length === 0) break;
+    let lastId = "";
+    for (const item of items) {
+      if (!isRecord(item) || typeof item.id !== "string") continue;
+      lastId = item.id;
+      const canonical = conversationUrlFromHref(
+        "deepseek",
+        `${base.origin}/a/chat/s/${item.id}`,
+        baseHref,
+      );
+      if (canonical && !seen.has(canonical)) {
+        seen.add(canonical);
+        urls.push(canonical);
+      }
+    }
+    const hasMore = biz.has_more === true;
+    if (!hasMore || !lastId || lastId === cursor) break;
+    cursor = lastId;
+  }
+  return urls;
+}
+
 async function listPlatformConversationUrls(
   platform: ExtensionPlatform,
   baseHref: string,
@@ -191,6 +302,8 @@ async function listPlatformConversationUrls(
   if (platform === "chatgpt") return listChatGptConversationUrls(baseHref, fetchImpl);
   if (platform === "claude") return listClaudeConversationUrls(baseHref, fetchImpl);
   if (platform === "gemini") return listGeminiConversationUrls(baseHref, { fetchImpl });
+  if (platform === "grok") return listGrokConversationUrls(baseHref, fetchImpl);
+  if (platform === "deepseek") return listDeepSeekConversationUrls(baseHref, fetchImpl);
   return [];
 }
 

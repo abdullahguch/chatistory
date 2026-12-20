@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, isTauriRuntime, type VaultSummary, type VaultValidation } from "../lib/tauri";
 
 const LAST_VAULT_KEY = "chatistory.lastVaultPath";
@@ -10,6 +10,7 @@ export function useVault() {
   const [lastPath, setLastPath] = useState<string>(
     () => globalThis.localStorage?.getItem(LAST_VAULT_KEY) ?? "",
   );
+  const autoOpenedRef = useRef(false);
 
   const rememberPath = useCallback((path: string) => {
     setLastPath(path);
@@ -23,8 +24,21 @@ export function useVault() {
   const refresh = useCallback(async () => {
     if (!isTauriRuntime()) return;
     try {
-      setVault(await api.vaultStatus());
+      const status = await api.vaultStatus();
+      setVault(status);
       setError(null);
+      if (status === null && !autoOpenedRef.current) {
+        autoOpenedRef.current = true;
+        const saved = globalThis.localStorage?.getItem(LAST_VAULT_KEY)?.trim() ?? "";
+        if (saved) {
+          try {
+            const reopened = await api.vaultOpen(saved);
+            setVault(reopened);
+          } catch {
+            // Silently ignore if the remembered vault folder was moved or deleted.
+          }
+        }
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }

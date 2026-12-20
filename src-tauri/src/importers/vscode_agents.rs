@@ -19,7 +19,7 @@ pub fn import(platform: Platform, path: &Path, vault: &Vault) -> Result<ImportRe
 
     for directory in task_dirs(platform, path)? {
         report.conversations_seen += 1;
-        match vscode_agents::build_task(&directory) {
+        match vscode_agents::build_task_with_platform(&directory, platform) {
             Ok(Some((payload, prepared))) => {
                 if let Err(error) = ingest_payload(vault, &payload, &prepared, &mut report) {
                     report.skipped += 1;
@@ -55,10 +55,7 @@ fn task_dirs(platform: Platform, path: &Path) -> Result<Vec<PathBuf>> {
         && (path.join("api_conversation_history.json").is_file()
             || path.join("ui_messages.json").is_file())
     {
-        return Ok(match vscode_agents::platform_for_path(path) {
-            Some(found) if found == platform => vec![path.to_path_buf()],
-            _ => Vec::new(),
-        });
+        return Ok(vec![path.to_path_buf()]);
     }
 
     Ok(vscode_agents::task_dirs(path, Some(platform)))

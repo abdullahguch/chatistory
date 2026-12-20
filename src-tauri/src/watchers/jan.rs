@@ -140,7 +140,8 @@ pub fn build_thread(
 
     let mut messages: Vec<IngestMessage> = Vec::new();
     let mut prepared: Vec<PreparedAsset> = Vec::new();
-    let mut previous: Option<String> = None;
+    let mut index_by_id: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
     let mut model: Option<String> = thread
         .and_then(|thread| thread.get("model"))
         .and_then(|model| {
@@ -154,7 +155,62 @@ pub fn build_thread(
         let Some(message) = message.as_object() else {
             continue;
         };
-        let rendered = render_content(message.get("content"));
+        let mut rendered = render_content(message.get("content"));
+        // Resolve local attachments stored under `threads/<id>/files/`
+        if let Some(attachments) = message
+            .get("metadata")
+            .and_then(|m| m.get("attachments"))
+            .or_else(|| message.get("attachments"))
+            .and_then(Value::as_array)
+        {
+            for att in attachments {
+                let Some(att_obj) = att.as_object() else {
+                    continue;
+                };
+                if let Some(raw_path) = att_obj
+                    .get("path")
+                    .or_else(|| att_obj.get("url"))
+                    .and_then(Value::as_str)
+                {
+                    let trimmed = raw_path.trim_start_matches("file://");
+                    let candidate = {
+                        let p = Path::new(trimmed);
+                        if p.is_file() {
+                            p.to_path_buf()
+                        } else {
+                            directory.join("files").join(p.file_name().unwrap_or_default())
+                        }
+                    };
+                    if candidate.is_file() {
+                        let kind = att_obj
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .map(|t| crate::ingest::AssetType::from_mime(t))
+                            .unwrap_or(crate::ingest::AssetType::Document);
+                        if let Some((asset, prep)) =
+                            crate::watchers::common::local_file_asset(&candidate, kind)
+                        {
+                            rendered.push_asset(asset, prep);
+                        }
+                    }
+                }
+            }
+        }
+        // Extract `<think>...</think>` blocks and `metadata.reasoning`.
+        if rendered.thinking.is_none() {
+            if let Some(raw_reasoning) = message
+                .get("metadata")
+                .and_then(|m| m.get("reasoning"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                rendered.thinking = Some(raw_reasoning.to_string());
+            } else if let Some((cleaned, think)) = extract_think_tags(&rendered.text) {
+                rendered.text = cleaned;
+                rendered.thinking = Some(think);
+            }
+        }
         if rendered.is_empty() {
             continue;
         }
@@ -181,13 +237,6 @@ pub fn build_thread(
         } else {
             rendered.text_or_placeholder("_[image]_")
         };
-        for (asset_index, content) in rendered.prepared.into_iter().enumerate() {
-            prepared.push(PreparedAsset {
-                message_index: messages.len(),
-                asset_index,
-                content,
-            });
-        }
         if model.is_none() {
             model = message
                 .get("metadata")
@@ -197,9 +246,9 @@ pub fn build_thread(
                 .map(str::to_string);
         }
 
-        messages.push(IngestMessage {
+        let ingest_msg = IngestMessage {
             external_message_id: message_id.clone(),
-            external_parent_id: previous.clone(),
+            external_parent_id: None,
             role: role_from(
                 message
                     .get("role")
@@ -212,8 +261,34 @@ pub fn build_thread(
             created_at: created,
             assets: rendered.assets,
             raw_payload_json: None,
-        });
-        previous = Some(message_id);
+        };
+
+        // Append-only messages.jsonl may repeat message IDs on edit/stream update;
+        // replace in-place so validation never rejects duplicates.
+        let target_index = if let Some(&existing_idx) = index_by_id.get(&message_id) {
+            messages[existing_idx] = ingest_msg;
+            prepared.retain(|p| p.message_index != existing_idx);
+            existing_idx
+        } else {
+            let idx = messages.len();
+            index_by_id.insert(message_id, idx);
+            messages.push(ingest_msg);
+            idx
+        };
+        for (asset_index, content) in rendered.prepared {
+            prepared.push(PreparedAsset {
+                message_index: target_index,
+                asset_index,
+                content,
+            });
+        }
+    }
+
+    // Link surviving deduplicated messages sequentially.
+    let mut previous: Option<String> = None;
+    for msg in &mut messages {
+        msg.external_parent_id = previous.clone();
+        previous = Some(msg.external_message_id.clone());
     }
 
     if messages.is_empty() {
@@ -248,6 +323,35 @@ pub fn build_thread(
         },
         prepared,
     )))
+}
+
+fn extract_think_tags(text: &str) -> Option<(String, String)> {
+    let mut cleaned = String::new();
+    let mut thinking = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("<think>") {
+        cleaned.push_str(&rest[..start]);
+        let after_start = &rest[start + "<think>".len()..];
+        if let Some(end) = after_start.find("</think>") {
+            let block = after_start[..end].trim();
+            if !block.is_empty() {
+                thinking.push(block.to_string());
+            }
+            rest = &after_start[end + "</think>".len()..];
+        } else {
+            let block = after_start.trim();
+            if !block.is_empty() {
+                thinking.push(block.to_string());
+            }
+            rest = "";
+            break;
+        }
+    }
+    if thinking.is_empty() {
+        return None;
+    }
+    cleaned.push_str(rest);
+    Some((cleaned.trim().to_string(), thinking.join("\n\n")))
 }
 
 fn read_json(path: &Path) -> Result<Option<Value>> {

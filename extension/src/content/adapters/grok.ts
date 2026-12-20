@@ -38,6 +38,25 @@ function tryParseJson(text: string): unknown {
   }
 }
 
+function resolveGrokImageUrl(value: unknown): string | undefined {
+  const direct = httpUrl(value) ?? (isRecord(value) ? httpUrl(value.url) : undefined);
+  if (direct) return direct;
+  const raw =
+    typeof value === "string"
+      ? value.trim()
+      : isRecord(value)
+        ? asString(value.url).trim()
+        : "";
+  if (!raw) return undefined;
+  if (raw.startsWith("users/") || raw.startsWith("/users/")) {
+    return `https://assets.grok.com/${raw.replace(/^\/+/, "")}`;
+  }
+  if (raw.startsWith("/")) {
+    return `https://grok.com${raw}`;
+  }
+  return undefined;
+}
+
 function responseAsset(
   id: string,
   index: number,
@@ -158,7 +177,7 @@ function responseToMessage(
     ...asArray(response.imageUrls),
   ];
   imageUrls.forEach((value, imageIndex) => {
-    const url = httpUrl(value) ?? (isRecord(value) ? httpUrl(value.url) : undefined);
+    const url = resolveGrokImageUrl(value);
     if (!url) return;
     const asset = makeAssetRef({
       externalId: `${id}-image-${imageIndex}`,
@@ -355,8 +374,15 @@ function mergeStreamResponse(
     } else if (oldMessage.startsWith(newMessage)) {
       merged.message = oldMessage;
     } else {
-      merged.message = newMessage.length >= oldMessage.length ? newMessage : oldMessage;
+      merged.message = oldMessage + newMessage;
     }
+  }
+  const oldThinking = asString(existing.thinkingTrace);
+  const newThinking = asString(incoming.thinkingTrace);
+  if (oldThinking && newThinking && oldThinking !== newThinking) {
+    merged.thinkingTrace = newThinking.startsWith(oldThinking)
+      ? newThinking
+      : oldThinking + newThinking;
   }
   return merged;
 }
@@ -365,6 +391,11 @@ function parseStreamingLines(bodyText: string): Record<string, unknown>[] {
   const responses = new Map<string, Record<string, unknown>>();
   let conversation: Record<string, unknown> = {};
   let doc: Record<string, unknown> = {};
+  let tokenBuf = "";
+  let thinkingBuf = "";
+  let activeResponseId = "";
+  let lastModelId = "";
+  const generatedImages: string[] = [];
 
   const addResponse = (candidate: unknown): void => {
     if (!isRecord(candidate)) return;
@@ -388,16 +419,57 @@ function parseStreamingLines(bodyText: string): Record<string, unknown>[] {
     if (asString(parsed.title) && !asString(conversation.title)) {
       conversation = { ...conversation, title: parsed.title };
     }
+    // X.com GraphQL GrokConversationItemsByRestId shape.
+    const gqlItems =
+      (isRecord(parsed.data) && isRecord(parsed.data.grok_conversation_items_by_rest_id)
+        ? asArray(parsed.data.grok_conversation_items_by_rest_id.items)
+        : null) ??
+      (isRecord(parsed.data) && isRecord(parsed.data.grokConversationItemsByRestId)
+        ? asArray(parsed.data.grokConversationItemsByRestId.items)
+        : null);
+    if (gqlItems) {
+      for (const item of gqlItems) addResponse(item);
+    }
+
     if (isRecord(parsed.result)) {
       if (isRecord(parsed.result.conversation)) {
         conversation = { ...conversation, ...parsed.result.conversation };
       }
-      if (isRecord(parsed.result.response)) addResponse(parsed.result.response);
+      if (isRecord(parsed.result.response)) {
+        const res = parsed.result.response;
+        if (asString(res.responseId)) activeResponseId = asString(res.responseId);
+        if (asString(res.model)) lastModelId = asString(res.model);
+        if (typeof res.token === "string") {
+          if (res.isThinking === true) thinkingBuf += res.token;
+          else tokenBuf += res.token;
+        }
+        if (isRecord(res.userResponse)) addResponse(res.userResponse);
+        if (isRecord(res.modelResponse)) addResponse(res.modelResponse);
+        if (isRecord(res.modelResponse) && Array.isArray(res.modelResponse.generatedImageUrls)) {
+          for (const u of res.modelResponse.generatedImageUrls) {
+            if (typeof u === "string") generatedImages.push(u);
+          }
+        }
+        if (Array.isArray(res.generatedImageUrls)) {
+          for (const u of res.generatedImageUrls) {
+            if (typeof u === "string") generatedImages.push(u);
+          }
+        }
+        addResponse(res);
+      }
       if (Array.isArray(parsed.result.responses)) {
         for (const item of parsed.result.responses) addResponse(item);
       }
     }
-    if (isRecord(parsed.response)) addResponse(parsed.response);
+    if (isRecord(parsed.response)) {
+      if (typeof parsed.response.token === "string") {
+        if (parsed.response.isThinking === true) thinkingBuf += parsed.response.token;
+        else tokenBuf += parsed.response.token;
+      }
+      if (isRecord(parsed.response.userResponse)) addResponse(parsed.response.userResponse);
+      if (isRecord(parsed.response.modelResponse)) addResponse(parsed.response.modelResponse);
+      addResponse(parsed.response);
+    }
     if (Array.isArray(parsed.responses)) {
       for (const item of parsed.responses) addResponse(item);
     }
@@ -410,24 +482,31 @@ function parseStreamingLines(bodyText: string): Record<string, unknown>[] {
   const whole = tryParseJson(bodyText.trim());
   if (whole !== undefined) {
     absorb(whole);
-    if (responses.size > 0 || Object.keys(conversation).length > 0) {
-      return [
-        {
-          ...doc,
-          conversation,
-          responses: Array.from(responses.values()),
-        },
-      ];
+  } else {
+    for (const rawLine of bodyText.split(/\r?\n/)) {
+      let line = rawLine.trim();
+      if (!line) continue;
+      if (line.startsWith("data:")) line = line.slice(5).trim();
+      if (!line || line === "[DONE]" || !line.startsWith("{")) continue;
+      const parsed = tryParseJson(line);
+      if (parsed !== undefined) absorb(parsed);
     }
   }
 
-  for (const rawLine of bodyText.split(/\r?\n/)) {
-    let line = rawLine.trim();
-    if (!line) continue;
-    if (line.startsWith("data:")) line = line.slice(5).trim();
-    if (!line || line === "[DONE]" || !line.startsWith("{")) continue;
-    const parsed = tryParseJson(line);
-    if (parsed !== undefined) absorb(parsed);
+  // Synthesize or enrich the streamed assistant response from accumulated token deltas.
+  if (tokenBuf.trim() || thinkingBuf.trim() || generatedImages.length > 0) {
+    const targetId = activeResponseId || "grok-stream-response";
+    const existing = responses.get(targetId) ?? { responseId: targetId, sender: "assistant" };
+    if (!asString(existing.message) && tokenBuf.trim()) existing.message = tokenBuf.trim();
+    if (!asString(existing.thinking) && !asString(existing.thinkingTrace) && thinkingBuf.trim()) {
+      existing.thinking = thinkingBuf.trim();
+    }
+    if (lastModelId && !asString(existing.model)) existing.model = lastModelId;
+    if (generatedImages.length > 0 && !Array.isArray(existing.generatedImageUrls)) {
+      existing.generatedImageUrls = generatedImages;
+    }
+    if (!asString(existing.sender)) existing.sender = "assistant";
+    responses.set(targetId, existing);
   }
 
   if (responses.size === 0 && Object.keys(conversation).length === 0) return [];
@@ -463,6 +542,12 @@ function grokRoleFor(node: Element, index: number): "user" | "assistant" {
 }
 
 function captureFromDom(doc: Document, location: Location): IngestConversationPayload | null {
+  if (
+    (location.hostname === "x.com" || location.hostname === "twitter.com") &&
+    !location.pathname.startsWith("/i/grok")
+  ) {
+    return null;
+  }
   let nodes = queryTopLevel(
     doc,
     '[data-testid="message-bubble"], [data-testid*="message-bubble"], .message-bubble',
@@ -531,6 +616,62 @@ function captureFromDom(doc: Document, location: Location): IngestConversationPa
   });
 }
 
+export async function fetchGrokConversationByUrl(
+  rawUrl: string,
+): Promise<IngestConversationPayload | null> {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (url.hostname.includes("x.com") || url.hostname.includes("twitter.com")) {
+    return null;
+  }
+  const match = url.pathname.match(/\/(?:c|chat|conversations?)\/([^/?#]+)/);
+  const conversationId = match?.[1];
+  if (!conversationId) return null;
+
+  try {
+    const nodesRes = await fetch(
+      `${url.origin}/rest/app-chat/conversations/${encodeURIComponent(conversationId)}/response-node?includeThreads=true`,
+      { credentials: "include", headers: { accept: "application/json" } },
+    );
+    if (!nodesRes.ok) return null;
+    const nodesData: unknown = await nodesRes.json();
+    const responseNodes = isRecord(nodesData) ? asArray(nodesData.responseNodes) : [];
+    const responseIds = responseNodes
+      .map((node) => (isRecord(node) ? asString(node.responseId) : ""))
+      .filter(Boolean);
+    if (responseIds.length === 0) return null;
+
+    const loadRes = await fetch(
+      `${url.origin}/rest/app-chat/conversations/${encodeURIComponent(conversationId)}/load-responses`,
+      {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          accept: "application/json",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ responseIds }),
+      },
+    );
+    if (!loadRes.ok) return null;
+    const loaded: unknown = await loadRes.json();
+    const payload = normalizeConversation(loaded, null, conversationId);
+    if (payload) {
+      payload.replace_messages = true;
+      if (payload.metadata && typeof payload.metadata === "object") {
+        (payload.metadata as Record<string, unknown>).source = "history_api";
+      }
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
 export const grokAdapter: Adapter = {
   platform: "grok",
   matchesNetwork(url, method) {
@@ -539,7 +680,8 @@ export const grokAdapter: Adapter = {
     return (
       /^\/rest\/app-chat\/conversations(?:\/|$)/.test(url.pathname) ||
       /\/grok\/add_response\.json$/i.test(url.pathname) ||
-      /\/grok\/conversation/i.test(url.pathname)
+      /\/grok\/conversation/i.test(url.pathname) ||
+      /GrokConversation/i.test(url.pathname)
     );
   },
   parseNetwork(url, bodyText, _contentType, requestBody) {
@@ -569,4 +711,5 @@ export const grokAdapter: Adapter = {
     }
   },
   captureFromDom,
+  fetchConversationByUrl: fetchGrokConversationByUrl,
 };

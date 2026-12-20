@@ -38,8 +38,8 @@ const MAX_INLINE_ASSET_BYTES: usize = 32 * 1024 * 1024;
 const MAX_SCAN_DEPTH: usize = 4;
 
 /// Extensions handled by the generic importer.
-const SUPPORTED_EXTENSIONS: [&str; 7] =
-    ["json", "jsonl", "ndjson", "md", "markdown", "html", "htm"];
+const SUPPORTED_EXTENSIONS: [&str; 8] =
+    ["json", "jsonl", "ndjson", "md", "markdown", "txt", "html", "htm"];
 
 pub fn import(path: &Path, vault: &Vault) -> Result<ImportReport> {
     let files = collect_files(path)?;
@@ -120,14 +120,14 @@ fn import_file(file: &Path, vault: &Vault, report: &mut ImportReport) -> Result<
 
     for (index, conversation) in conversations.into_iter().enumerate() {
         report.conversations_seen += 1;
-        let payload = match build_payload(&conversation, file, &source_key, index, modified) {
-            Some(payload) => payload,
+        let (payload, prepared) = match build_payload(&conversation, file, &source_key, index, modified) {
+            Some(pair) => pair,
             None => {
                 report.skipped += 1;
                 continue;
             }
         };
-        if let Err(error) = ingest_payload(vault, &payload, &[], report) {
+        if let Err(error) = ingest_payload(vault, &payload, &prepared, report) {
             report.skipped += 1;
             report.record_error(format!("{}: {error}", file.display()));
         }
@@ -209,7 +209,7 @@ fn build_payload(
     source_key: &str,
     index: usize,
     fallback_created_at: i64,
-) -> Option<IngestConversationPayload> {
+) -> Option<(IngestConversationPayload, Vec<PreparedAsset>)> {
     let file_stem = file
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -308,20 +308,23 @@ fn build_payload(
         metadata.insert("app".to_string(), Value::String(app));
     }
 
-    Some(IngestConversationPayload {
-        schema_version: 1,
-        platform: Platform::LocalLlm,
-        source_type: SourceType::BulkImport,
-        external_id,
-        title,
-        model_slug: conversation.model.clone(),
-        workspace_path: None,
-        created_at,
-        updated_at,
-        metadata,
-        messages,
-        replace_messages: false,
-    })
+    Some((
+        IngestConversationPayload {
+            schema_version: 1,
+            platform: Platform::LocalLlm,
+            source_type: SourceType::BulkImport,
+            external_id,
+            title,
+            model_slug: conversation.model.clone(),
+            workspace_path: None,
+            created_at,
+            updated_at,
+            metadata,
+            messages,
+            replace_messages: false,
+        },
+        prepared_assets,
+    ))
 }
 
 fn format_of(file: &Path) -> String {
@@ -787,8 +790,15 @@ fn media_asset(
         _ => block
             .get("source")
             .and_then(Value::as_object)
-            .and_then(|source| source.get("data").and_then(Value::as_str))
-            .map(|data| format!("data:application/octet-stream;base64,{data}")),
+            .and_then(|source| {
+                let data = source.get("data").and_then(Value::as_str)?;
+                let media_type = source
+                    .get("media_type")
+                    .and_then(Value::as_str)
+                    .filter(|s| s.contains('/'))
+                    .unwrap_or(fallback_mime);
+                Some(format!("data:{media_type};base64,{data}"))
+            }),
     }?;
 
     if let Some(rest) = raw_url.strip_prefix("data:") {
@@ -971,9 +981,17 @@ fn role_header(line: &str) -> Option<(MessageRole, Option<String>)> {
         return Some((role, (!tail.is_empty()).then(|| tail.to_string())));
     }
 
-    // Plain label: `User: hello` or a bare `User` line.
+    // Plain label: strict speaker labels (`User: hello`, `Assistant: hi`, `Human:`, `System:`)
+    // so prose lines like `Answer: ...` or `Note:` don't falsely split turns.
     if let Some((label, tail)) = trimmed.split_once(':') {
         if label.chars().count() > 16 {
+            return None;
+        }
+        let lower = label.trim().to_ascii_lowercase();
+        if !matches!(
+            lower.as_str(),
+            "user" | "human" | "assistant" | "system" | "chatgpt" | "claude" | "gemini"
+        ) {
             return None;
         }
         let role = role_word(label)?;

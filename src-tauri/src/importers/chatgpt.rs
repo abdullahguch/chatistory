@@ -6,40 +6,80 @@
 //! `external_parent_id` links.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
+use walkdir::WalkDir;
 
 use crate::error::{ChatistoryError, Result};
 use crate::ingest::{
     AssetType, IngestAssetRef, IngestConversationPayload, IngestMessage, MessageRole, Platform,
-    SourceType,
+    PreparedAsset, PreparedAssetContent, SourceType,
 };
 use crate::util::truncate_title;
 use crate::vault::Vault;
 
-use super::{ingest_payload, locate_export_file, mime_from_filename, read_json_file, ImportReport};
+use super::{
+    find_export_file, ingest_payload, mime_from_filename, read_json_file, read_local_asset,
+    ImportReport,
+};
 
 const MAX_PARENT_DEPTH: usize = 512;
 
 pub fn import(path: &Path, vault: &Vault) -> Result<ImportReport> {
-    let (_, conversations_file) = locate(path)?;
-    let mut report = ImportReport::new(Platform::Chatgpt, &conversations_file);
+    let _temp_dir: Option<tempfile::TempDir>;
+    let search_root: PathBuf;
 
-    let value = read_json_file(&conversations_file)?;
-    let conversations = value.as_array().ok_or_else(|| {
-        ChatistoryError::InvalidPayload(format!(
-            "{} must contain a JSON array of conversations",
-            conversations_file.display()
-        ))
-    })?;
+    if path.is_file()
+        && path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+    {
+        let dir = extract_zip_to_temp(path)?;
+        search_root = dir.path().to_path_buf();
+        _temp_dir = Some(dir);
+    } else {
+        search_root = path.to_path_buf();
+        _temp_dir = None;
+    }
 
-    for (index, conversation) in conversations.iter().enumerate() {
-        report.conversations_seen += 1;
-        let outcome = build_payload(conversation);
-        match outcome {
-            Ok(Some(payload)) => {
-                if let Err(error) = ingest_payload(vault, &payload, &[], &mut report) {
+    let (export_root, conversation_files) = locate_all(&search_root)?;
+    let first_file = conversation_files[0].clone();
+    let mut report = ImportReport::new(Platform::Chatgpt, path);
+
+    // Index all non-JSON media files inside the export directory by basename/prefix
+    // so `file-service://file-XYZ` and `sediment://file_XYZ` resolve rapidly.
+    let media_index = index_export_media(&export_root);
+
+    for conversations_file in conversation_files {
+        let value = read_json_file(&conversations_file)?;
+        let conversations = value.as_array().ok_or_else(|| {
+            ChatistoryError::InvalidPayload(format!(
+                "{} must contain a JSON array of conversations",
+                conversations_file.display()
+            ))
+        })?;
+
+        for (index, conversation) in conversations.iter().enumerate() {
+            report.conversations_seen += 1;
+            let outcome = build_payload(conversation, &export_root, &conversations_file, &media_index);
+            match outcome {
+                Ok(Some((payload, prepared))) => {
+                    if let Err(error) = ingest_payload(vault, &payload, &prepared, &mut report) {
+                        report.skipped += 1;
+                        report.record_error(format!(
+                            "conversation {}: {error}",
+                            conversation_label(conversation, index)
+                        ));
+                    }
+                }
+                Ok(None) => {
+                    report.skipped += 1;
+                }
+                Err(error) => {
                     report.skipped += 1;
                     report.record_error(format!(
                         "conversation {}: {error}",
@@ -47,20 +87,97 @@ pub fn import(path: &Path, vault: &Vault) -> Result<ImportReport> {
                     ));
                 }
             }
-            Ok(None) => {
-                report.skipped += 1;
-            }
-            Err(error) => {
-                report.skipped += 1;
-                report.record_error(format!(
-                    "conversation {}: {error}",
-                    conversation_label(conversation, index)
-                ));
-            }
         }
     }
 
+    let _ = first_file;
     Ok(report)
+}
+
+fn extract_zip_to_temp(zip_path: &Path) -> Result<tempfile::TempDir> {
+    let file = fs::File::open(zip_path).map_err(|error| ChatistoryError::io(zip_path, error))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|error| ChatistoryError::InvalidPayload(format!("invalid zip archive: {error}")))?;
+    let dir = tempfile::Builder::new()
+        .prefix("chatistory-chatgpt-")
+        .tempdir()
+        .map_err(|error| ChatistoryError::io(zip_path, error))?;
+    let mut total_bytes: u64 = 0;
+    const MAX_EXTRACT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|error| ChatistoryError::InvalidPayload(format!("zip entry error: {error}")))?;
+        let Some(rel) = entry.enclosed_name().map(PathBuf::from) else {
+            continue;
+        };
+        let target = dir.path().join(rel);
+        if entry.is_dir() {
+            let _ = fs::create_dir_all(&target);
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let mut out = fs::File::create(&target).map_err(|error| ChatistoryError::io(&target, error))?;
+        let copied = io::copy(&mut entry, &mut out).map_err(|error| ChatistoryError::io(&target, error))?;
+        total_bytes = total_bytes.saturating_add(copied);
+        if total_bytes > MAX_EXTRACT_BYTES {
+            return Err(ChatistoryError::InvalidPayload(
+                "export archive exceeds size limit".to_string(),
+            ));
+        }
+    }
+    Ok(dir)
+}
+
+fn index_export_media(root: &Path) -> Vec<PathBuf> {
+    if !root.is_dir() {
+        return Vec::new();
+    }
+    WalkDir::new(root)
+        .max_depth(5)
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry.file_type().is_file())
+        .map(|entry| entry.path().to_path_buf())
+        .filter(|path| {
+            path.extension()
+                .and_then(|e| e.to_str())
+                .is_none_or(|e| !e.eq_ignore_ascii_case("json"))
+        })
+        .collect()
+}
+
+fn locate_all(path: &Path) -> Result<(PathBuf, Vec<PathBuf>)> {
+    if !path.exists() {
+        return Err(ChatistoryError::NotFound(path.display().to_string()));
+    }
+    if path.is_file() {
+        let root = path.parent().unwrap_or(path).to_path_buf();
+        return Ok((root, vec![path.to_path_buf()]));
+    }
+    let mut files: Vec<PathBuf> = WalkDir::new(path)
+        .max_depth(4)
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry.file_type().is_file())
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            name == "conversations.json"
+                || (name.starts_with("conversations-") && name.ends_with(".json"))
+        })
+        .map(|entry| entry.path().to_path_buf())
+        .collect();
+    files.sort();
+    if files.is_empty() {
+        return Err(ChatistoryError::NotFound(format!(
+            "conversations.json inside {}",
+            path.display()
+        )));
+    }
+    let root = files[0].parent().unwrap_or(path).to_path_buf();
+    Ok((root, files))
 }
 
 fn conversation_label(conversation: &Value, index: usize) -> String {
@@ -73,8 +190,10 @@ fn conversation_label(conversation: &Value, index: usize) -> String {
 }
 
 /// Accept either the export directory or the `conversations.json` file itself.
-pub(crate) fn locate(path: &Path) -> Result<(std::path::PathBuf, std::path::PathBuf)> {
-    locate_export_file(path, "conversations.json")
+#[allow(dead_code)]
+pub(crate) fn locate(path: &Path) -> Result<(PathBuf, PathBuf)> {
+    let (root, files) = locate_all(path)?;
+    Ok((root, files.into_iter().next().unwrap()))
 }
 
 struct ParsedNode {
@@ -89,7 +208,47 @@ struct ParsedNode {
     assets: Vec<IngestAssetRef>,
 }
 
-fn build_payload(conversation: &Value) -> Result<Option<IngestConversationPayload>> {
+fn resolve_export_media_bytes(
+    asset: &IngestAssetRef,
+    export_root: &Path,
+    export_file: &Path,
+    media_index: &[PathBuf],
+) -> Option<Vec<u8>> {
+    if let Some(name) = asset.original_filename.as_deref() {
+        if let Some(path) = find_export_file(export_file, export_root, name) {
+            if let Some(bytes) = read_local_asset(&path) {
+                return Some(bytes);
+            }
+        }
+    }
+    if let Some(ext_id) = asset.external_asset_id.as_deref() {
+        let stripped = ext_id
+            .strip_prefix("file-service://")
+            .or_else(|| ext_id.strip_prefix("sediment://"))
+            .unwrap_or(ext_id)
+            .split(['?', '#', '/'])
+            .next()
+            .unwrap_or(ext_id)
+            .trim();
+        if !stripped.is_empty() {
+            if let Some(candidate) = media_index.iter().find(|path| {
+                path.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(stripped) || n.contains(stripped))
+            }) {
+                return read_local_asset(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn build_payload(
+    conversation: &Value,
+    export_root: &Path,
+    export_file: &Path,
+    media_index: &[PathBuf],
+) -> Result<Option<(IngestConversationPayload, Vec<PreparedAsset>)>> {
     let Some(object) = conversation.as_object() else {
         return Err(ChatistoryError::InvalidPayload(
             "conversation entry must be a JSON object".to_string(),
@@ -156,9 +315,9 @@ fn build_payload(conversation: &Value) -> Result<Option<IngestConversationPayloa
         };
 
         let content_object = message.get("content").and_then(Value::as_object);
-        let (content, mut assets) = match content_object {
+        let (content, content_thinking, mut assets) = match content_object {
             Some(content) => render_content(content),
-            None => (String::new(), Vec::new()),
+            None => (String::new(), None, Vec::new()),
         };
 
         if let Some(metadata) = message.get("metadata").and_then(Value::as_object) {
@@ -167,7 +326,18 @@ fn build_payload(conversation: &Value) -> Result<Option<IngestConversationPayloa
             }
         }
 
-        if content.trim().is_empty() && assets.is_empty() {
+        let meta_thinking = message
+            .get("metadata")
+            .and_then(extract_thinking)
+            .filter(|text| !text.trim().is_empty());
+        let thinking = match (content_thinking, meta_thinking) {
+            (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+
+        if content.trim().is_empty() && thinking.is_none() && assets.is_empty() {
             continue;
         }
 
@@ -180,10 +350,6 @@ fn build_payload(conversation: &Value) -> Result<Option<IngestConversationPayloa
             .to_string();
         let message_id = unique_message_id(&preferred_id, &node_id, &mut used_ids);
 
-        let thinking = message
-            .get("metadata")
-            .and_then(extract_thinking)
-            .filter(|text| !text.trim().is_empty());
         let model_slug = message
             .get("metadata")
             .and_then(|metadata| metadata.get("model_slug"))
@@ -211,12 +377,21 @@ fn build_payload(conversation: &Value) -> Result<Option<IngestConversationPayloa
         return Ok(None);
     }
 
+    // Sort chronologically so fallback title selection always picks the first
+    // user message instead of an arbitrary UUID key order.
+    parsed_nodes.sort_by(|left, right| {
+        left.created_at
+            .cmp(&right.created_at)
+            .then_with(|| left.message_id.cmp(&right.message_id))
+    });
+
     let id_by_node: HashMap<&str, &str> = parsed_nodes
         .iter()
         .map(|node| (node.node_id.as_str(), node.message_id.as_str()))
         .collect();
 
     let mut messages = Vec::with_capacity(parsed_nodes.len());
+    let mut prepared = Vec::new();
     let mut latest_message_time = 0i64;
 
     for node in &parsed_nodes {
@@ -227,6 +402,22 @@ fn build_payload(conversation: &Value) -> Result<Option<IngestConversationPayloa
             &id_by_node,
         );
         latest_message_time = latest_message_time.max(node.created_at);
+
+        let message_index = messages.len();
+        for (asset_index, asset) in node.assets.iter().enumerate() {
+            if let Some(bytes) =
+                resolve_export_media_bytes(asset, export_root, export_file, media_index)
+            {
+                prepared.push(PreparedAsset {
+                    message_index,
+                    asset_index,
+                    content: PreparedAssetContent::Bytes {
+                        bytes,
+                        mime_type: Some(asset.mime_type.clone()),
+                    },
+                });
+            }
+        }
 
         messages.push(IngestMessage {
             external_message_id: node.message_id.clone(),
@@ -270,20 +461,23 @@ fn build_payload(conversation: &Value) -> Result<Option<IngestConversationPayloa
         );
     }
 
-    Ok(Some(IngestConversationPayload {
-        schema_version: 1,
-        platform: Platform::Chatgpt,
-        source_type: SourceType::BulkImport,
-        external_id,
-        title,
-        model_slug: default_model,
-        workspace_path: None,
-        created_at,
-        updated_at: updated_at.max(latest_message_time),
-        metadata,
-        messages,
-        replace_messages: false,
-    }))
+    Ok(Some((
+        IngestConversationPayload {
+            schema_version: 1,
+            platform: Platform::Chatgpt,
+            source_type: SourceType::BulkImport,
+            external_id,
+            title,
+            model_slug: default_model,
+            workspace_path: None,
+            created_at,
+            updated_at: updated_at.max(latest_message_time),
+            metadata,
+            messages,
+            replace_messages: false,
+        },
+        prepared,
+    )))
 }
 
 fn unique_message_id(preferred: &str, node_id: &str, used: &mut HashSet<String>) -> String {
@@ -332,11 +526,68 @@ fn resolve_parent(
     None
 }
 
-fn render_content(content: &Map<String, Value>) -> (String, Vec<IngestAssetRef>) {
+fn render_content(content: &Map<String, Value>) -> (String, Option<String>, Vec<IngestAssetRef>) {
     let content_type = content
         .get("content_type")
         .and_then(Value::as_str)
         .unwrap_or("text");
+
+    if content_type == "thoughts" {
+        let mut traces = Vec::new();
+        if let Some(thoughts) = content.get("thoughts").and_then(Value::as_array) {
+            for item in thoughts {
+                if let Some(text) = item.as_str() {
+                    if !text.trim().is_empty() {
+                        traces.push(text.trim().to_string());
+                    }
+                } else if let Some(obj) = item.as_object() {
+                    let summary = obj.get("summary").and_then(Value::as_str).unwrap_or("").trim();
+                    let body = obj
+                        .get("content")
+                        .or_else(|| obj.get("text"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if !summary.is_empty() && !body.is_empty() {
+                        traces.push(format!("**{summary}**\n\n{body}"));
+                    } else if !body.is_empty() {
+                        traces.push(body.to_string());
+                    } else if !summary.is_empty() {
+                        traces.push(summary.to_string());
+                    }
+                }
+            }
+        }
+        let joined = traces.join("\n\n");
+        return (
+            String::new(),
+            (!joined.is_empty()).then_some(joined),
+            Vec::new(),
+        );
+    }
+
+    if content_type == "reasoning_recap" {
+        let text = content
+            .get("content")
+            .or_else(|| content.get("text"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        return (String::new(), text, Vec::new());
+    }
+
+    if content_type == "tether_browsing_display" {
+        let result = content
+            .get("result")
+            .or_else(|| content.get("text"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        return (result, None, Vec::new());
+    }
+
     let parts = content
         .get("parts")
         .and_then(Value::as_array)
@@ -354,7 +605,27 @@ fn render_content(content: &Map<String, Value>) -> (String, Vec<IngestAssetRef>)
                     .get("content_type")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                if part_type.contains("asset_pointer") {
+                if part_type == "real_time_user_audio_video_asset_pointer" {
+                    if let Some(audio) = object.get("audio_asset_pointer").and_then(Value::as_object) {
+                        if let Some(asset) = asset_from_part(audio, "audio_asset_pointer") {
+                            assets.push(asset);
+                        }
+                    }
+                    if let Some(frames) = object.get("frames_asset_pointers").and_then(Value::as_array) {
+                        for frame in frames {
+                            if let Some(obj) = frame.as_object() {
+                                if let Some(asset) = asset_from_part(obj, "image_asset_pointer") {
+                                    assets.push(asset);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(video) = object.get("video_container_asset_pointer").and_then(Value::as_object) {
+                        if let Some(asset) = asset_from_part(video, "video_asset_pointer") {
+                            assets.push(asset);
+                        }
+                    }
+                } else if part_type.contains("asset_pointer") {
                     if let Some(asset) = asset_from_part(object, part_type) {
                         assets.push(asset);
                     }
@@ -387,11 +658,11 @@ fn render_content(content: &Map<String, Value>) -> (String, Vec<IngestAssetRef>)
 
     if rendered.trim().is_empty() {
         if let Some(text) = content.get("text").and_then(Value::as_str) {
-            return (text.to_string(), assets);
+            return (text.to_string(), None, assets);
         }
     }
 
-    (rendered, assets)
+    (rendered, None, assets)
 }
 
 fn asset_from_part(object: &Map<String, Value>, part_type: &str) -> Option<IngestAssetRef> {

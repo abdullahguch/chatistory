@@ -1,10 +1,43 @@
+import type { Platform } from "@chatistory/shared";
 import type { Adapter } from "./adapters/types";
 import { PAGE_MESSAGE_SOURCE } from "./adapters/types";
 import { sendIngestDetailed } from "./bridge";
 import { startBulkCapture, stopBulkKeepalive } from "./bulk";
+import { uploadAuthenticatedAssets } from "./media";
 import type { BulkStartResponse, IngestResult } from "../shared";
 
 const MAX_BODY_CHARS = 8_000_000;
+
+const ALLOWED_API_SUFFIXES: Partial<Record<Platform, string[]>> = {
+  chatgpt: ["chatgpt.com", "chat.openai.com", "openai.com"],
+  claude: ["claude.ai", "anthropic.com"],
+  gemini: ["gemini.google.com", "google.com"],
+  grok: ["grok.com", "x.com", "twitter.com"],
+  deepseek: ["deepseek.com"],
+  mistral: ["mistral.ai"],
+  qwen: ["qwen.ai", "qwenlm.ai", "tongyi.aliyun.com"],
+  kimi: ["kimi.com", "moonshot.cn"],
+  zai: ["z.ai", "zhipuai.cn"],
+  poe: ["poe.com"],
+  meta_ai: ["meta.ai"],
+  copilot: ["copilot.microsoft.com", "microsoft.com"],
+  perplexity: ["perplexity.ai"],
+  pi: ["pi.ai"],
+  character_ai: ["character.ai"],
+  you_com: ["you.com"],
+};
+
+function isAllowedApiHost(
+  platform: Platform,
+  requestHost: string,
+  pageHost: string,
+): boolean {
+  const req = requestHost.toLowerCase();
+  const page = pageHost.toLowerCase();
+  if (req === page) return true;
+  const suffixes = ALLOWED_API_SUFFIXES[platform] ?? [];
+  return suffixes.some((suffix) => req === suffix || req.endsWith(`.${suffix}`));
+}
 
 interface NetworkMessage {
   source?: unknown;
@@ -46,12 +79,22 @@ type CaptureResponse = IngestResult | BulkStartResponse;
  * adapter and forwards canonical payloads to the background worker.
  */
 export function installContentRelay(adapter: Adapter): void {
-  // Tracks whether this page load already handed a conversation to the local
-  // bridge through the network hook, so bulk capture does not add a duplicate
-  // DOM copy with synthetic message ids afterwards.
   let networkCaptureSeen = false;
   let networkCaptureOk = false;
   let pendingNetworkIngests = 0;
+  let lastHref = window.location.href;
+
+  const syncRouteState = (): void => {
+    const current = window.location.href;
+    if (current !== lastHref) {
+      lastHref = current;
+      networkCaptureSeen = false;
+      networkCaptureOk = false;
+    }
+  };
+
+  window.addEventListener("popstate", syncRouteState);
+  window.addEventListener("hashchange", syncRouteState);
 
   const waitForNetworkIngest = async (timeoutMs = 1500): Promise<void> => {
     const deadline = Date.now() + timeoutMs;
@@ -67,14 +110,25 @@ export function installContentRelay(adapter: Adapter): void {
     if (data.platform !== adapter.platform) return;
     if (!data.body || data.body.length > MAX_BODY_CHARS) return;
 
+    syncRouteState();
+
     let url: URL;
     try {
       url = new URL(data.url, window.location.href);
     } catch {
       return;
     }
-    if (url.protocol !== "https:" && url.protocol !== "http:") return;
-    if (url.hostname !== window.location.hostname) return;
+    if (
+      url.protocol !== "https:" &&
+      url.protocol !== "http:" &&
+      url.protocol !== "wss:" &&
+      url.protocol !== "ws:"
+    ) {
+      return;
+    }
+    if (!isAllowedApiHost(adapter.platform, url.hostname, window.location.hostname)) {
+      return;
+    }
 
     try {
       if (!adapter.matchesNetwork(url, data.method)) return;
@@ -87,7 +141,13 @@ export function installContentRelay(adapter: Adapter): void {
         pendingNetworkIngests += 1;
         void sendIngestDetailed(payload)
           .then((result) => {
-            if (result.ok) networkCaptureOk = true;
+            if (result.ok) {
+              networkCaptureOk = true;
+              const conversationId = result.details?.conversationId;
+              if (conversationId) {
+                void uploadAuthenticatedAssets(adapter.platform, payload, conversationId);
+              }
+            }
           })
           .catch(() => undefined)
           .finally(() => {
@@ -156,6 +216,10 @@ export function installContentRelay(adapter: Adapter): void {
               return;
             }
             const result = await sendIngestDetailed(payload);
+            const conversationId = result.details?.conversationId;
+            if (result.ok && conversationId) {
+              void uploadAuthenticatedAssets(adapter.platform, payload, conversationId);
+            }
             sendResponse({
               ...result,
               viaApi: true,
@@ -170,8 +234,8 @@ export function installContentRelay(adapter: Adapter): void {
         return true;
       }
       if (type === "chatistory:capture") {
-        const hasDirectFetch = typeof adapter.fetchConversationByUrl === "function";
-        if (!hasDirectFetch && record.skipIfNetworkCaptured === true && networkCaptureSeen) {
+        syncRouteState();
+        if (record.skipIfNetworkCaptured === true && networkCaptureSeen) {
           void waitForNetworkIngest().then(() => {
             if (networkCaptureOk) {
               sendResponse({
@@ -241,6 +305,10 @@ async function captureFromCurrentPage(adapter: Adapter): Promise<IngestResult> {
       ? (payload.metadata as Record<string, unknown>).source
       : undefined;
   const result = await sendIngestDetailed(payload);
+  const conversationId = result.details?.conversationId;
+  if (result.ok && conversationId) {
+    void uploadAuthenticatedAssets(adapter.platform, payload, conversationId);
+  }
   return {
     ...result,
     viaApi: viaApi || metadataSource === "history_api",

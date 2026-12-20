@@ -5,7 +5,7 @@ import {
   buildTurnPayload,
   captureDomConversation,
   extractPromptText,
-  mergeStreamText,
+  mergeCumulativeText,
   normalizeTreeChat,
   parseJsonLines,
   requestRecord,
@@ -37,7 +37,7 @@ export function normalizeChatStream(
 
   for (const value of parseJsonLines(bodyText)) {
     if (!isRecord(value)) continue;
-    if (typeof value.text === "string") answer = mergeStreamText(answer, value.text);
+    if (typeof value.text === "string") answer = mergeCumulativeText(answer, value.text);
     const conversation = isRecord(value.conversation) ? value.conversation : null;
     if (conversation) conversationId = asString(conversation.id) || conversationId;
     conversationId = asString(value.conversation_id) || conversationId;
@@ -78,7 +78,10 @@ export const piAdapter: Adapter = {
   matchesNetwork(url, method) {
     const upper = method.toUpperCase();
     if (upper === "GET") {
-      return /^\/api\/(?:v1\/)?conversations\/[^/?#]+\/?$/.test(url.pathname);
+      return (
+        /^\/api\/(?:v1\/)?conversations\/[^/?#]+\/?$/.test(url.pathname) ||
+        /^\/api\/chat\/history\/?$/.test(url.pathname)
+      );
     }
     if (upper === "POST") {
       return /^\/api\/chat\/?$/.test(url.pathname);
@@ -94,7 +97,9 @@ export const piAdapter: Adapter = {
       const parsed = tryParseJson(bodyText.trim());
       if (parsed === undefined) return [];
       const match = url.pathname.match(/\/conversations\/([^/?#]+)/);
-      const payload = normalizeConversation(parsed, match?.[1]);
+      const fallbackId =
+        match?.[1] ?? (url.searchParams.get("conversation") || url.searchParams.get("id") || "pi-history");
+      const payload = normalizeConversation(parsed, fallbackId);
       return payload ? [payload] : [];
     } catch {
       return [];

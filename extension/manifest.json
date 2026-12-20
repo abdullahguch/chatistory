@@ -49,46 +49,46 @@
       "run_at": "document_start"
     },
     {
-      "matches": ["https://grok.com/*", "https://x.com/i/grok*"],
+      "matches": ["https://grok.com/*", "https://www.grok.com/*", "https://x.com/*"],
       "js": ["content/grok-main.js"],
       "run_at": "document_start",
       "world": "MAIN"
     },
     {
-      "matches": ["https://grok.com/*", "https://x.com/i/grok*"],
+      "matches": ["https://grok.com/*", "https://www.grok.com/*", "https://x.com/*"],
       "js": ["content/grok.js"],
       "run_at": "document_start"
     },
     {
-      "matches": ["https://chat.deepseek.com/*"],
+      "matches": ["https://chat.deepseek.com/*", "https://deepseek.com/*"],
       "js": ["content/deepseek-main.js"],
       "run_at": "document_start",
       "world": "MAIN"
     },
     {
-      "matches": ["https://chat.deepseek.com/*"],
+      "matches": ["https://chat.deepseek.com/*", "https://deepseek.com/*"],
       "js": ["content/deepseek.js"],
       "run_at": "document_start"
     },
     {
-      "matches": ["https://chat.mistral.ai/*"],
+      "matches": ["https://chat.mistral.ai/*", "https://mistral.ai/*"],
       "js": ["content/mistral-main.js"],
       "run_at": "document_start",
       "world": "MAIN"
     },
     {
-      "matches": ["https://chat.mistral.ai/*"],
+      "matches": ["https://chat.mistral.ai/*", "https://mistral.ai/*"],
       "js": ["content/mistral.js"],
       "run_at": "document_start"
     },
     {
-      "matches": ["https://chat.qwen.ai/*", "https://chat.qwenlm.ai/*"],
+      "matches": ["https://chat.qwen.ai/*", "https://chat.qwenlm.ai/*", "https://qwen.ai/*", "https://tongyi.aliyun.com/*"],
       "js": ["content/qwen-main.js"],
       "run_at": "document_start",
       "world": "MAIN"
     },
     {
-      "matches": ["https://chat.qwen.ai/*", "https://chat.qwenlm.ai/*"],
+      "matches": ["https://chat.qwen.ai/*", "https://chat.qwenlm.ai/*", "https://qwen.ai/*", "https://tongyi.aliyun.com/*"],
       "js": ["content/qwen.js"],
       "run_at": "document_start"
     },
@@ -104,13 +104,13 @@
       "run_at": "document_start"
     },
     {
-      "matches": ["https://chat.z.ai/*", "https://chat.zhipuai.cn/*"],
+      "matches": ["https://chat.z.ai/*", "https://z.ai/*", "https://chat.zhipuai.cn/*"],
       "js": ["content/zai-main.js"],
       "run_at": "document_start",
       "world": "MAIN"
     },
     {
-      "matches": ["https://chat.z.ai/*", "https://chat.zhipuai.cn/*"],
+      "matches": ["https://chat.z.ai/*", "https://z.ai/*", "https://chat.zhipuai.cn/*"],
       "js": ["content/zai.js"],
       "run_at": "document_start"
     },
@@ -135,8 +135,7 @@
       "matches": ["https://meta.ai/*", "https://www.meta.ai/*"],
       "js": ["content/meta_ai.js"],
       "run_at": "document_start"
-    }
-,
+    },
     {
       "matches": ["https://copilot.microsoft.com/*"],
       "js": ["content/copilot-main.js"],

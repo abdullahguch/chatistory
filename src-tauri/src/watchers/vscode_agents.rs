@@ -228,6 +228,15 @@ pub fn build_task(dir: &Path) -> Result<Option<(IngestConversationPayload, Vec<P
             dir.display()
         ))
     })?;
+    build_task_with_platform(dir, platform)
+}
+
+/// Normalize one task folder using an explicit platform (supports standalone
+/// copied task directories during bulk import).
+pub fn build_task_with_platform(
+    dir: &Path,
+    platform: Platform,
+) -> Result<Option<(IngestConversationPayload, Vec<PreparedAsset>)>> {
 
     let task_id = dir
         .file_name()
@@ -244,8 +253,17 @@ pub fn build_task(dir: &Path) -> Result<Option<(IngestConversationPayload, Vec<P
     if let Some(object) = read_json_object(&metadata_file) {
         model = object
             .get("model_usage")
-            .and_then(Value::as_object)
-            .and_then(|usage| usage.keys().next().cloned())
+            .and_then(|usage| match usage {
+                Value::Object(map) => map.keys().next().cloned(),
+                Value::Array(items) => items.iter().find_map(|item| {
+                    item.get("model_id")
+                        .or_else(|| item.get("modelId"))
+                        .or_else(|| item.get("model"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                }),
+                _ => None,
+            })
             .filter(|key| !key.trim().is_empty());
         workspace = object
             .get("environment_history")
@@ -394,24 +412,33 @@ fn collect_from_api_history(
             _ => MessageRole::User,
         };
         let rendered = render_blocks(object.get("content"), &format!("{task_id}:msg-{index}"));
-        if rendered.text.trim().is_empty() && rendered.assets.is_empty() {
+        if rendered.text.trim().is_empty()
+            && rendered.thinking.is_none()
+            && rendered.assets.is_empty()
+        {
             continue;
         }
-        for (asset_index, content) in rendered.prepared.into_iter().enumerate() {
+        for (asset_index, content) in rendered.prepared {
             prepared.push(PreparedAsset {
                 message_index: messages.len(),
                 asset_index,
                 content,
             });
         }
+        let created_at = object
+            .get("ts")
+            .or_else(|| object.get("timestamp"))
+            .and_then(Value::as_i64)
+            .filter(|value| *value > 0)
+            .unwrap_or(0);
         messages.push(IngestMessage {
             external_message_id: format!("{task_id}:msg-{index}"),
             external_parent_id: None,
             role,
             content_markdown: rendered.text,
-            thinking_markdown: None,
+            thinking_markdown: rendered.thinking,
             model_slug: None,
-            created_at: 0,
+            created_at,
             assets: rendered.assets,
             raw_payload_json: None,
         });
@@ -437,8 +464,8 @@ fn collect_from_ui_messages(
             .and_then(Value::as_str)
             .unwrap_or_default();
         let role = match kind {
-            "user_feedback" => MessageRole::User,
-            "text" | "completion_result" => MessageRole::Assistant,
+            "task" | "user_feedback" => MessageRole::User,
+            "text" | "completion_result" | "reasoning" => MessageRole::Assistant,
             "tool" => MessageRole::Tool,
             _ => continue,
         };
@@ -454,12 +481,17 @@ fn collect_from_ui_messages(
         if !seen.insert(id.clone()) {
             continue;
         }
+        let (content_markdown, thinking_markdown) = if kind == "reasoning" {
+            (String::new(), Some(text.to_string()))
+        } else {
+            (text.to_string(), None)
+        };
         messages.push(IngestMessage {
             external_message_id: id,
             external_parent_id: None,
             role,
-            content_markdown: text.to_string(),
-            thinking_markdown: None,
+            content_markdown,
+            thinking_markdown,
             model_slug: None,
             created_at: object
                 .get("ts")
@@ -475,12 +507,14 @@ fn collect_from_ui_messages(
 
 struct RenderedBlocks {
     text: String,
+    thinking: Option<String>,
     assets: Vec<IngestAssetRef>,
-    prepared: Vec<PreparedAssetContent>,
+    prepared: Vec<(usize, PreparedAssetContent)>,
 }
 
 fn render_blocks(content: Option<&Value>, message_id: &str) -> RenderedBlocks {
     let mut parts: Vec<String> = Vec::new();
+    let mut thinking_parts: Vec<String> = Vec::new();
     let mut assets = Vec::new();
     let mut prepared = Vec::new();
 
@@ -508,11 +542,24 @@ fn render_blocks(content: Option<&Value>, message_id: &str) -> RenderedBlocks {
                             }
                         }
                     }
+                    "thinking" | "reasoning" => {
+                        if let Some(text) = object
+                            .get("thinking")
+                            .or_else(|| object.get("reasoning"))
+                            .or_else(|| object.get("text"))
+                            .and_then(Value::as_str)
+                        {
+                            if !text.trim().is_empty() {
+                                thinking_parts.push(text.to_string());
+                            }
+                        }
+                    }
                     "image" => {
                         if let Some((asset, prepared_content)) = image_asset(object, assets.len()) {
+                            let idx = assets.len();
                             assets.push(asset);
                             if let Some(prepared_content) = prepared_content {
-                                prepared.push(prepared_content);
+                                prepared.push((idx, prepared_content));
                             }
                         }
                     }
@@ -525,12 +572,38 @@ fn render_blocks(content: Option<&Value>, message_id: &str) -> RenderedBlocks {
                         parts.push(format!("**Tool call: {name}**\n```json\n{input}\n```"));
                     }
                     "tool_result" => {
-                        let output = object
-                            .get("content")
-                            .map(flatten_tool_result)
-                            .unwrap_or_default();
-                        if !output.trim().is_empty() {
-                            parts.push(fence_text(&output));
+                        if let Some(Value::Array(items)) = object.get("content") {
+                            let mut text_bits = Vec::new();
+                            for item in items {
+                                if let Some(obj) = item.as_object() {
+                                    if obj.get("type").and_then(Value::as_str) == Some("image") {
+                                        if let Some((asset, prep)) = image_asset(obj, assets.len()) {
+                                            let idx = assets.len();
+                                            assets.push(asset);
+                                            if let Some(prep) = prep {
+                                                prepared.push((idx, prep));
+                                            }
+                                            continue;
+                                        }
+                                    }
+                                }
+                                let flat = flatten_tool_result(item);
+                                if !flat.trim().is_empty() {
+                                    text_bits.push(flat);
+                                }
+                            }
+                            let output = text_bits.join("\n\n");
+                            if !output.trim().is_empty() {
+                                parts.push(fence_text(&output));
+                            }
+                        } else {
+                            let output = object
+                                .get("content")
+                                .map(flatten_tool_result)
+                                .unwrap_or_default();
+                            if !output.trim().is_empty() {
+                                parts.push(fence_text(&output));
+                            }
                         }
                     }
                     _ => {
@@ -546,9 +619,16 @@ fn render_blocks(content: Option<&Value>, message_id: &str) -> RenderedBlocks {
         _ => {}
     }
 
-    if parts.is_empty() && assets.is_empty() {
+    let thinking = if thinking_parts.is_empty() {
+        None
+    } else {
+        Some(thinking_parts.join("\n\n"))
+    };
+
+    if parts.is_empty() && thinking.is_none() && assets.is_empty() {
         return RenderedBlocks {
             text: String::new(),
+            thinking: None,
             assets,
             prepared,
         };
@@ -557,6 +637,7 @@ fn render_blocks(content: Option<&Value>, message_id: &str) -> RenderedBlocks {
     let _ = message_id;
     RenderedBlocks {
         text: parts.join("\n\n").trim().to_string(),
+        thinking,
         assets,
         prepared,
     }

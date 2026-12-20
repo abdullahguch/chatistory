@@ -407,21 +407,6 @@ export function renderContent(value: unknown, messageId: string): RenderedConten
       return;
     }
 
-    if (
-      kind.includes("image") ||
-      kind.includes("audio") ||
-      kind.includes("video") ||
-      kind.includes("file") ||
-      kind.includes("attachment") ||
-      kind.includes("document") ||
-      kind.includes("media") ||
-      kind === "asset" ||
-      kind === "input_file"
-    ) {
-      addAsset(blockAsset(input, messageId, assetIndex));
-      return;
-    }
-
     // `content_list` image generation entries: `{ phase: "image_gen", content: "https://…" }`.
     if (kind.includes("image_gen") || kind.includes("imagegen")) {
       const url = blockUrl(input);
@@ -437,6 +422,21 @@ export function renderContent(value: unknown, messageId: string): RenderedConten
         );
         return;
       }
+    }
+
+    if (
+      kind.includes("image") ||
+      kind.includes("audio") ||
+      kind.includes("video") ||
+      kind.includes("file") ||
+      kind.includes("attachment") ||
+      kind.includes("document") ||
+      kind.includes("media") ||
+      kind === "asset" ||
+      kind === "input_file"
+    ) {
+      addAsset(blockAsset(input, messageId, assetIndex));
+      return;
     }
 
     const text = blockText(input);
@@ -693,12 +693,29 @@ export function normalizeWebMessages(
   });
 
   const known = new Set(built.map(({ message }) => message.external_message_id));
+  const hasExplicitParents = built.some(
+    ({ message, explicitParent }) =>
+      Boolean(
+        explicitParent &&
+          explicitParent !== message.external_message_id &&
+          known.has(explicitParent),
+      ),
+  );
   let previous: string | null = null;
   return built.map(({ message, explicitParent }) => {
-    const parent =
-      explicitParent && explicitParent !== message.external_message_id && known.has(explicitParent)
-        ? explicitParent
-        : previous;
+    let parent: string | null;
+    if (
+      explicitParent &&
+      explicitParent !== message.external_message_id &&
+      known.has(explicitParent)
+    ) {
+      parent = explicitParent;
+    } else if (hasExplicitParents) {
+      // Preserve explicit root turns (e.g. edited first prompts) as roots.
+      parent = null;
+    } else {
+      parent = previous;
+    }
     message.external_parent_id = parent;
     previous = message.external_message_id;
     return message;
@@ -893,17 +910,28 @@ export function extractPromptText(requestBody?: string | null): string {
   return "";
 }
 
-/**
- * Streaming chunks normally carry deltas, but some providers resend the full
- * text on every event. Merge without duplicating either form.
- */
-export function mergeStreamText(current: string, incoming: string): string {
+/** Append a true streaming delta chunk without dropping repeated prefixes. */
+export function appendDeltaText(current: string, incoming: string): string {
+  if (!incoming) return current;
+  return current + incoming;
+}
+
+/** Merge a cumulative snapshot event (where each event repeats the prefix). */
+export function mergeCumulativeText(current: string, incoming: string): string {
   if (!incoming) return current;
   if (!current) return incoming;
   if (incoming === current) return current;
   if (incoming.startsWith(current)) return incoming;
   if (current.startsWith(incoming)) return current;
   return current + incoming;
+}
+
+/**
+ * Legacy helper kept for cumulative streams. Use `appendDeltaText` for true
+ * token-delta streams so repeated prefixes (e.g. "I", " ", "The") are never dropped.
+ */
+export function mergeStreamText(current: string, incoming: string): string {
+  return mergeCumulativeText(current, incoming);
 }
 
 /** Parse a provider request body as a record, or `{}` when it is not JSON. */
@@ -920,7 +948,7 @@ export interface StreamedAnswer {
 
 /**
  * Read an OpenAI-style SSE stream (or a provider variant that nests deltas in
- * `data`) into the accumulated assistant text.
+ * `data`) into the accumulated assistant text and reasoning trace.
  */
 export function readOpenAiStream(bodyText: string): StreamedAnswer {
   let text = "";
@@ -938,23 +966,46 @@ export function readOpenAiStream(bodyText: string): StreamedAnswer {
           ? choice.message
           : null;
       if (!delta) continue;
+      const isCumulative = !isRecord(choice.delta) && isRecord(choice.message);
+      const merge = isCumulative ? mergeCumulativeText : appendDeltaText;
+      const phase = asString(delta.phase).toLowerCase();
+
       if (typeof delta.content === "string") {
-        text = mergeStreamText(text, delta.content);
+        if (phase === "think" || phase === "thinking" || phase === "reasoning") {
+          thinking = merge(thinking, delta.content);
+        } else {
+          text = merge(text, delta.content);
+        }
       }
       const reasoning =
         asString(delta.reasoning_content) ||
         asString(delta.reasoning) ||
         asString(delta.thinking);
-      if (reasoning) thinking = mergeStreamText(thinking, reasoning);
+      if (reasoning) thinking = merge(thinking, reasoning);
+    }
+
+    // Z.ai / GLM streams `data.delta_content` paired with `data.phase`.
+    if (typeof payload.delta_content === "string" && payload.delta_content) {
+      const phase = asString(payload.phase).toLowerCase();
+      if (phase === "think" || phase === "thinking" || phase === "reasoning") {
+        thinking = appendDeltaText(thinking, payload.delta_content);
+      } else {
+        text = appendDeltaText(text, payload.delta_content);
+      }
     }
 
     // Qwen web appends the full answer so far in `data.answer`.
     if (typeof payload.answer === "string" && payload.answer) {
-      text = mergeStreamText(text, payload.answer);
+      text = mergeCumulativeText(text, payload.answer);
     }
-    // GLM / Z.ai nests incremental text under `data.delta.content`.
+    // GLM / Z.ai also nests incremental text under `data.delta.content`.
     if (isRecord(payload.delta) && typeof payload.delta.content === "string") {
-      text = mergeStreamText(text, payload.delta.content);
+      const phase = asString(payload.delta.phase || payload.phase).toLowerCase();
+      if (phase === "think" || phase === "thinking" || phase === "reasoning") {
+        thinking = appendDeltaText(thinking, payload.delta.content);
+      } else {
+        text = appendDeltaText(text, payload.delta.content);
+      }
     }
   }
 

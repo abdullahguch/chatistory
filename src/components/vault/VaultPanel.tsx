@@ -86,7 +86,15 @@ export function VaultPanel({
         </div>
       ) : null}
 
-      <div className="mt-5 flex flex-col gap-2 sm:flex-row">
+      <form
+        className="mt-5 flex flex-col gap-2 sm:flex-row"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!busy && path.trim().length > 0) {
+            void onOpen(path.trim());
+          }
+        }}
+      >
         <input
           className="vault-input font-mono text-xs sm:flex-1"
           value={path}
@@ -97,10 +105,9 @@ export function VaultPanel({
         />
         <div className="flex gap-2">
           <button
-            type="button"
+            type="submit"
             className="vault-button-ghost"
             disabled={busy || path.trim().length === 0}
-            onClick={() => void onOpen(path.trim())}
           >
             <FolderOpen className="size-4" aria-hidden />
             Open
@@ -115,7 +122,7 @@ export function VaultPanel({
             Create
           </button>
         </div>
-      </div>
+      </form>
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <button

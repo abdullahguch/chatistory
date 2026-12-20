@@ -218,8 +218,12 @@ export const api = {
     call<ConversationSummary[]>("list_conversations", { limit, offset, platform }),
   getConversation: (conversationId: string) =>
     call<ConversationDetail>("get_conversation", { conversationId }),
-  readAsset: (relativePath: string) =>
-    invoke<ArrayBuffer>("read_asset", { relativePath }),
+  readAsset: (relativePath: string) => {
+    if (!isTauriRuntime()) {
+      return Promise.reject(new Error("Asset preview requires the desktop app."));
+    }
+    return invoke<ArrayBuffer>("read_asset", { relativePath });
+  },
   ingestConversation: (payload: IngestConversationPayload) =>
     call<IngestOutcome>("ingest_conversation", { payload }),
   ingestServerStatus: () => call<IngestServerStatus>("ingest_server_status"),

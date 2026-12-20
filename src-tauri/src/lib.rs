@@ -10,7 +10,8 @@ pub mod watchers;
 
 pub use error::{ChatistoryError, Result};
 
-use tauri::{Manager, RunEvent, WindowEvent};
+use std::sync::Arc;
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
 /// Start the Tauri desktop shell.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -38,10 +39,16 @@ pub fn run() {
             };
 
             let state = app.state::<commands::AppState>();
-            match server::IngestServer::start(
+            let event_handle = app.handle().clone();
+            let notifier: server::VaultChangedCallback = Arc::new(move || {
+                let _ = event_handle.emit("chatistory:vault-updated", ());
+            });
+            state.set_vault_changed_notifier(Arc::clone(&notifier));
+            match server::IngestServer::start_with_notifier(
                 server::ServerConfig::default(),
                 state.vault_handle(),
                 token,
+                Some(notifier),
             ) {
                 Ok(ingest_server) => {
                     println!(
@@ -96,6 +103,7 @@ pub fn run() {
             if let Some(state) = app_handle.try_state::<commands::AppState>() {
                 state.stop_watchers();
                 state.stop_server();
+                state.close_vault();
             }
         }
         #[cfg(target_os = "macos")]

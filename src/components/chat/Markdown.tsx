@@ -14,7 +14,19 @@ type Block =
   | { type: "quote"; text: string }
   | { type: "ul"; items: string[] }
   | { type: "ol"; items: string[] }
+  | { type: "table"; headers: string[]; rows: string[][] }
   | { type: "hr" };
+
+function splitTableCells(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split("|")
+    .map((cell) => cell.trim());
+}
+
+const TABLE_SEPARATOR = /^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$/;
 
 function parseBlocks(source: string): Block[] {
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
@@ -110,6 +122,23 @@ function parseBlocks(source: string): Block[] {
         }
       }
       blocks.push({ type: isOrdered ? "ol" : "ul", items });
+      continue;
+    }
+
+    if (
+      line.includes("|") &&
+      index + 1 < lines.length &&
+      TABLE_SEPARATOR.test(lines[index + 1])
+    ) {
+      flushParagraph();
+      const headers = splitTableCells(line);
+      index += 2;
+      const rows: string[][] = [];
+      while (index < lines.length && lines[index].trim() && lines[index].includes("|")) {
+        rows.push(splitTableCells(lines[index]));
+        index += 1;
+      }
+      blocks.push({ type: "table", headers, rows });
       continue;
     }
 
@@ -236,16 +265,25 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
     }
 
     if (character === "*" || character === "_") {
-      const end = text.indexOf(character, index + 1);
-      if (end > index + 1 && !/\s/.test(text[index + 1])) {
-        flush();
-        nodes.push(
-          <em key={`${keyPrefix}-i${key++}`} className="italic text-slate-200">
-            {renderInline(text.slice(index + 1, end), `${keyPrefix}-i${key}-`)}
-          </em>,
-        );
-        index = end + 1;
-        continue;
+      const isUnderscore = character === "_";
+      const prevChar = index > 0 ? text[index - 1] : "";
+      if (!isUnderscore || !/[A-Za-z0-9_]/.test(prevChar)) {
+        const end = text.indexOf(character, index + 1);
+        const nextChar = end >= 0 && end + 1 < text.length ? text[end + 1] : "";
+        if (
+          end > index + 1 &&
+          !/\s/.test(text[index + 1]) &&
+          (!isUnderscore || !/[A-Za-z0-9_]/.test(nextChar))
+        ) {
+          flush();
+          nodes.push(
+            <em key={`${keyPrefix}-i${key++}`} className="italic text-slate-200">
+              {renderInline(text.slice(index + 1, end), `${keyPrefix}-i${key}-`)}
+            </em>,
+          );
+          index = end + 1;
+          continue;
+        }
       }
     }
 
@@ -375,6 +413,42 @@ export function Markdown({ content, className }: MarkdownProps) {
                   <li key={`${key}-${itemIndex}`}>{renderInline(item, `${key}-${itemIndex}`)}</li>
                 ))}
               </ol>
+            );
+          case "table":
+            return (
+              <div key={key} className="my-3 overflow-x-auto rounded-xl border border-white/10">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead className="bg-white/[0.05] text-slate-200">
+                    <tr>
+                      {block.headers.map((header, cellIndex) => (
+                        <th
+                          key={`${key}-h-${cellIndex}`}
+                          className="border-b border-white/10 px-3 py-2 font-semibold"
+                        >
+                          {renderInline(header, `${key}-h-${cellIndex}`)}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {block.rows.map((row, rowIndex) => (
+                      <tr
+                        key={`${key}-r-${rowIndex}`}
+                        className="border-b border-white/6 last:border-b-0 odd:bg-white/[0.015]"
+                      >
+                        {block.headers.map((_, cellIndex) => (
+                          <td
+                            key={`${key}-r-${rowIndex}-c-${cellIndex}`}
+                            className="px-3 py-1.5 text-slate-300"
+                          >
+                            {renderInline(row[cellIndex] ?? "", `${key}-r-${rowIndex}-c-${cellIndex}`)}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             );
           default:
             return (

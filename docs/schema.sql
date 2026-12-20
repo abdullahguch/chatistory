@@ -59,27 +59,27 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
     tokenize = 'unicode61 remove_diacritics 2'
 );
 
--- Keep FTS5 automatically synced with messages & conversation titles
+-- Keep FTS5 automatically synced with messages & conversation titles (rowid-keyed)
 CREATE TRIGGER IF NOT EXISTS trg_messages_ai AFTER INSERT ON messages BEGIN
-    INSERT INTO messages_fts(message_id, conversation_id, title, content_markdown)
-    SELECT NEW.id, NEW.conversation_id, COALESCE(c.title, ''), NEW.content_markdown
+    INSERT INTO messages_fts(rowid, message_id, conversation_id, title, content_markdown)
+    SELECT NEW.rowid, NEW.id, NEW.conversation_id, COALESCE(c.title, ''), NEW.content_markdown
     FROM conversations c WHERE c.id = NEW.conversation_id;
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_messages_au AFTER UPDATE OF content_markdown ON messages BEGIN
     UPDATE messages_fts
     SET content_markdown = NEW.content_markdown
-    WHERE message_id = NEW.id;
+    WHERE rowid = NEW.rowid;
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_messages_ad AFTER DELETE ON messages BEGIN
-    DELETE FROM messages_fts WHERE message_id = OLD.id;
+    DELETE FROM messages_fts WHERE rowid = OLD.rowid;
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_conversations_au_title AFTER UPDATE OF title ON conversations BEGIN
     UPDATE messages_fts
     SET title = NEW.title
-    WHERE conversation_id = NEW.id;
+    WHERE rowid IN (SELECT rowid FROM messages WHERE conversation_id = NEW.id);
 END;
 
 CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations(updated_at DESC);
@@ -88,3 +88,5 @@ CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, create
 CREATE INDEX IF NOT EXISTS idx_messages_parent ON messages(parent_message_id);
 CREATE INDEX IF NOT EXISTS idx_assets_conv ON assets(conversation_id);
 CREATE INDEX IF NOT EXISTS idx_assets_sha256 ON assets(sha256);
+CREATE INDEX IF NOT EXISTS idx_assets_conv_sha256 ON assets(conversation_id, sha256);
+CREATE INDEX IF NOT EXISTS idx_assets_message ON assets(message_id);

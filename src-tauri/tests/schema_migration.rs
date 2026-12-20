@@ -38,9 +38,15 @@ fn applies_the_canonical_schema_once() {
         })
         .unwrap();
 
-    assert_eq!(applied.len(), 1);
-    assert_eq!(applied[0].0, LATEST_SCHEMA_VERSION);
+    assert_eq!(applied.len(), 2);
+    assert_eq!(applied[0].0, 1);
+    assert_eq!(applied[1].0, LATEST_SCHEMA_VERSION);
     assert!(applied[0].1 > 0);
+    assert!(applied[1].1 > 0);
+
+    for index in ["idx_assets_conv_sha256", "idx_assets_message"] {
+        assert!(table_exists(database, index), "missing index {index}");
+    }
 
     for table in [
         "conversations",

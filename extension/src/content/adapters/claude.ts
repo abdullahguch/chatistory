@@ -30,34 +30,55 @@ import {
   toMillis,
 } from "./util";
 
+function resolveClaudeUrl(raw: unknown): string | undefined {
+  const direct = httpUrl(raw);
+  if (direct) return direct;
+  const text = asString(raw).trim();
+  if (text.startsWith("/")) {
+    return `https://claude.ai${text}`;
+  }
+  return undefined;
+}
+
 function attachmentAsset(
   raw: unknown,
   messageId: string,
   index: number,
 ): IngestAssetRef | null {
   if (!isRecord(raw)) return null;
+  const nested = isRecord(raw.preview_asset)
+    ? raw.preview_asset
+    : isRecord(raw.document_asset)
+      ? raw.document_asset
+      : raw;
   const name =
     asString(raw.file_name) ||
     asString(raw.filename) ||
     asString(raw.name) ||
+    asString(nested.file_name) ||
     undefined;
   const rawMime =
     asString(raw.file_type) ||
     asString(raw.mime_type) ||
     asString(raw.mimeType) ||
-    asString(raw.content_type);
+    asString(raw.content_type) ||
+    asString(nested.file_type) ||
+    asString(raw.file_kind);
   let mime = rawMime.includes("/")
     ? rawMime
-    : name
-      ? mimeFromFilename(name)
-      : rawMime
-        ? mimeFromExtension(rawMime)
-        : "application/octet-stream";
+    : rawMime === "image"
+      ? "image/png"
+      : name
+        ? mimeFromFilename(name)
+        : rawMime
+          ? mimeFromExtension(rawMime)
+          : "application/octet-stream";
   const url =
-    httpUrl(raw.url) ??
-    httpUrl(raw.source_url) ??
-    httpUrl(raw.download_url) ??
-    httpUrl(raw.preview_url);
+    resolveClaudeUrl(nested.url) ??
+    resolveClaudeUrl(raw.url) ??
+    resolveClaudeUrl(raw.source_url) ??
+    resolveClaudeUrl(raw.download_url) ??
+    resolveClaudeUrl(raw.preview_url);
   const extracted =
     typeof raw.extracted_content === "string" && raw.extracted_content.trim().length > 0
       ? raw.extracted_content
@@ -65,7 +86,6 @@ function attachmentAsset(
   let filename = name;
   let inlineText = extracted;
   if (extracted && !url && !mime.startsWith("image/") && !mime.startsWith("text/")) {
-    // Claude pre-extracts text for documents; store it as a text preview asset.
     mime = "text/plain";
     inlineText = extracted;
     if (filename && !filename.toLowerCase().endsWith(".txt")) {
@@ -89,6 +109,44 @@ function attachmentAsset(
     inlineText,
     assetType,
   });
+}
+
+function artifactMimeFromType(type: string, language?: string): string {
+  const normalized = type.toLowerCase();
+  if (normalized.includes("html")) return "text/html";
+  if (normalized.includes("svg")) return "image/svg+xml";
+  if (normalized.includes("markdown")) return "text/markdown";
+  if (normalized.includes("react") || language === "tsx") return "text/plain";
+  return "text/plain";
+}
+
+function extractInlineArtifacts(text: string, messageId: string): IngestAssetRef[] {
+  const assets: IngestAssetRef[] = [];
+  const regex = /<antArtifact\b([^>]*)>([\s\S]*?)<\/antArtifact>/gi;
+  let match: RegExpExecArray | null;
+  let index = 0;
+  while ((match = regex.exec(text)) !== null) {
+    const attrs = match[1] ?? "";
+    const body = match[2] ?? "";
+    if (!body.trim()) continue;
+    const titleMatch = attrs.match(/\btitle="([^"]+)"/i);
+    const idMatch = attrs.match(/\bidentifier="([^"]+)"/i);
+    const typeMatch = attrs.match(/\btype="([^"]+)"/i);
+    const langMatch = attrs.match(/\blanguage="([^"]+)"/i);
+    const title = titleMatch?.[1]?.trim() || `artifact-${index + 1}`;
+    const mime = artifactMimeFromType(typeMatch?.[1] ?? "", langMatch?.[1]);
+    const ext = mime === "text/html" ? ".html" : mime === "image/svg+xml" ? ".svg" : mime === "text/markdown" ? ".md" : ".txt";
+    const asset = makeAssetRef({
+      externalId: idMatch?.[1] || `${messageId}-artifact-${index}`,
+      mimeType: mime,
+      filename: title.includes(".") ? title : `${title}${ext}`,
+      inlineText: body,
+      assetType: "code_artifact",
+    });
+    if (asset) assets.push(asset);
+    index += 1;
+  }
+  return assets;
 }
 
 function normalizeMessage(
@@ -136,7 +194,29 @@ function normalizeMessage(
       const thinking = asString(block.thinking) || asString(block.text);
       if (thinking) thinkingParts.push(thinking);
     } else if (type === "tool_use") {
-      textParts.push(renderToolBlock(asString(block.name) || "tool", block.input));
+      const name = asString(block.name) || "tool";
+      const input = isRecord(block.input) ? block.input : null;
+      if (
+        name === "artifacts" &&
+        input &&
+        typeof input.content === "string" &&
+        input.content.trim()
+      ) {
+        const title = asString(input.title) || `artifact-${blockIndex + 1}`;
+        const mime = artifactMimeFromType(asString(input.type), asString(input.language));
+        const ext = mime === "text/html" ? ".html" : mime === "image/svg+xml" ? ".svg" : mime === "text/markdown" ? ".md" : ".txt";
+        const artifact = makeAssetRef({
+          externalId: asString(input.id) || `${id}-artifact-${blockIndex}`,
+          mimeType: mime,
+          filename: title.includes(".") ? title : `${title}${ext}`,
+          inlineText: input.content,
+          assetType: "code_artifact",
+        });
+        if (artifact) assets.push(artifact);
+        textParts.push(`**Artifact:** ${title}`);
+      } else {
+        textParts.push(renderToolBlock(name, block.input));
+      }
     } else if (type === "tool_result") {
       const resultText = textFromValue(block.content);
       if (resultText.trim()) {
@@ -156,15 +236,26 @@ function normalizeMessage(
     text = (asString(raw.text) || textFromValue(raw.content)).trim();
   }
 
+  if (text.includes("<antArtifact")) {
+    assets.push(...extractInlineArtifacts(text, id));
+  }
+
   const thinking = thinkingParts.join("\n\n").trim();
   if (!text && !thinking && assets.length === 0) return null;
 
-  asArray(raw.attachments).forEach((attachment, attachmentIndex) => {
+  const attachments = asArray(raw.attachments);
+  attachments.forEach((attachment, attachmentIndex) => {
     const asset = attachmentAsset(attachment, id, attachmentIndex);
     if (asset) assets.push(asset);
   });
-  asArray(raw.files).forEach((file, fileIndex) => {
-    const asset = attachmentAsset(file, id, asArray(raw.attachments).length + fileIndex);
+  const files = asArray(raw.files);
+  files.forEach((file, fileIndex) => {
+    const asset = attachmentAsset(file, id, attachments.length + fileIndex);
+    if (asset) assets.push(asset);
+  });
+  const filesV2 = asArray(raw.files_v2);
+  filesV2.forEach((file, fileIndex) => {
+    const asset = attachmentAsset(file, id, attachments.length + files.length + fileIndex);
     if (asset) assets.push(asset);
   });
 
@@ -214,12 +305,185 @@ export function normalizeConversation(raw: unknown): IngestConversationPayload |
     modelSlug: asString(raw.model) || asString(raw.model_slug) || null,
     createdAt: toMillis(raw.created_at ?? raw.createdAt, 0),
     updatedAt: toMillis(raw.updated_at ?? raw.updatedAt, 0),
+    replaceMessages: true,
     messages,
     metadata: {
       capturedVia: "browser_extension",
       source: "network",
     },
   });
+}
+
+function parseCompletionStream(
+  url: URL,
+  bodyText: string,
+  requestBody?: string | null,
+): IngestConversationPayload | null {
+  const pathMatch = url.pathname.match(/\/chat_conversations\/([^/?#]+)\/completion/);
+  if (!pathMatch?.[1]) return null;
+  const conversationId = pathMatch[1];
+
+  let prompt = "";
+  let parentMessageUuid: string | null = null;
+  let modelSlug: string | null = null;
+  if (requestBody) {
+    try {
+      const req = JSON.parse(requestBody) as unknown;
+      if (isRecord(req)) {
+        prompt = asString(req.prompt).trim();
+        parentMessageUuid = asString(req.parent_message_uuid) || null;
+        modelSlug = asString(req.model) || null;
+      }
+    } catch {
+      // Ignore non-JSON request bodies.
+    }
+  }
+
+  let answer = "";
+  let thinking = "";
+  for (const rawLine of bodyText.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed.startsWith("data:")) continue;
+    const dataStr = trimmed.slice(5).trim();
+    if (!dataStr || dataStr === "[DONE]") continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(dataStr);
+    } catch {
+      continue;
+    }
+    if (!isRecord(parsed)) continue;
+    if (typeof parsed.completion === "string") {
+      answer += parsed.completion;
+    }
+    if (isRecord(parsed.delta)) {
+      const deltaType = asString(parsed.delta.type);
+      if (deltaType === "text_delta" && typeof parsed.delta.text === "string") {
+        answer += parsed.delta.text;
+      } else if (deltaType === "thinking_delta" && typeof parsed.delta.thinking === "string") {
+        thinking += parsed.delta.thinking;
+      }
+    }
+    if (isRecord(parsed.message) && asString(parsed.message.model)) {
+      modelSlug = asString(parsed.message.model);
+    }
+  }
+
+  if (!prompt && !answer.trim() && !thinking.trim()) return null;
+
+  const now = Date.now();
+  const messages: IngestMessage[] = [];
+  let prevParent = parentMessageUuid;
+  if (prompt) {
+    const userId = `prompt-${hashString(`${conversationId}:${prompt}`)}`;
+    messages.push(
+      makeMessage({
+        id: userId,
+        parent: prevParent,
+        role: "user",
+        content: prompt,
+        createdAt: now,
+      }),
+    );
+    prevParent = userId;
+  }
+  if (answer.trim() || thinking.trim()) {
+    const assistantId = `response-${hashString(`${conversationId}:${prompt}:${answer.slice(0, 64)}`)}`;
+    const assets = answer.includes("<antArtifact")
+      ? extractInlineArtifacts(answer, assistantId)
+      : [];
+    messages.push(
+      makeMessage({
+        id: assistantId,
+        parent: prevParent,
+        role: "assistant",
+        content: answer.trim(),
+        thinking: thinking.trim() || null,
+        model: modelSlug,
+        createdAt: now + 1,
+        assets,
+      }),
+    );
+  }
+
+  return finalizePayload({
+    platform: "claude",
+    externalId: conversationId,
+    title: "",
+    modelSlug,
+    createdAt: now,
+    updatedAt: now + 1,
+    messages,
+    metadata: {
+      capturedVia: "browser_extension",
+      source: "stream",
+    },
+  });
+}
+
+let cachedClaudeOrgIds: { ids: string[]; at: number } | null = null;
+
+async function fetchClaudeOrgIds(origin: string): Promise<string[]> {
+  if (cachedClaudeOrgIds && Date.now() - cachedClaudeOrgIds.at < 5 * 60 * 1000) {
+    return cachedClaudeOrgIds.ids;
+  }
+  try {
+    const res = await fetch(`${origin}/api/organizations`, {
+      credentials: "include",
+      headers: { accept: "application/json" },
+    });
+    if (!res.ok) return [];
+    const data: unknown = await res.json();
+    if (!Array.isArray(data)) return [];
+    const ids = data
+      .map((item) =>
+        isRecord(item)
+          ? asString(item.uuid) || asString(item.id)
+          : "",
+      )
+      .filter(Boolean);
+    if (ids.length > 0) cachedClaudeOrgIds = { ids, at: Date.now() };
+    return ids;
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchClaudeConversationByUrl(
+  rawUrl: string,
+): Promise<IngestConversationPayload | null> {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  const match = url.pathname.match(/\/chat\/([^/?#]+)/);
+  if (!match?.[1]) return null;
+  const orgIds = await fetchClaudeOrgIds(url.origin);
+  for (const orgId of orgIds) {
+    try {
+      const res = await fetch(
+        `${url.origin}/api/organizations/${encodeURIComponent(orgId)}/chat_conversations/${encodeURIComponent(match[1])}?tree=True&rendering_mode=messages&render_all_tools=true`,
+        {
+          credentials: "include",
+          headers: { accept: "application/json" },
+        },
+      );
+      if (!res.ok) continue;
+      const data: unknown = await res.json();
+      const payload = normalizeConversation(data);
+      if (payload) {
+        if (payload.metadata && typeof payload.metadata === "object") {
+          (payload.metadata as Record<string, unknown>).source = "history_api";
+        }
+        return payload;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return null;
 }
 
 const CLAUDE_TURN_SELECTOR =
@@ -299,12 +563,28 @@ function captureFromDom(doc: Document, location: Location): IngestConversationPa
 export const claudeAdapter: Adapter = {
   platform: "claude",
   matchesNetwork(url, method) {
-    if (method.toUpperCase() !== "GET") return false;
-    return /^\/api\/organizations\/[^/]+\/chat_conversations\/[^/]+\/?$/.test(
-      url.pathname,
-    );
+    const upper = method.toUpperCase();
+    if (upper === "GET") {
+      return /^\/api\/organizations\/[^/]+\/chat_conversations\/[^/]+\/?$/.test(
+        url.pathname,
+      );
+    }
+    if (upper === "POST") {
+      return /^\/api\/organizations\/[^/]+\/chat_conversations\/[^/]+\/completion\/?$/.test(
+        url.pathname,
+      );
+    }
+    return false;
   },
-  parseNetwork(_url, bodyText, contentType) {
+  parseNetwork(url, bodyText, contentType, requestBody) {
+    if (
+      /event-stream/i.test(contentType) ||
+      bodyText.trimStart().startsWith("event:") ||
+      bodyText.trimStart().startsWith("data:")
+    ) {
+      const payload = parseCompletionStream(url, bodyText, requestBody);
+      return payload ? [payload] : [];
+    }
     if (!/json/i.test(contentType) && !bodyText.trimStart().startsWith("{")) {
       return [];
     }
@@ -317,4 +597,5 @@ export const claudeAdapter: Adapter = {
     }
   },
   captureFromDom,
+  fetchConversationByUrl: fetchClaudeConversationByUrl,
 };

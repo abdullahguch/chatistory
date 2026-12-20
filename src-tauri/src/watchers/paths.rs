@@ -29,6 +29,9 @@ pub struct WatcherRoots {
     pub anythingllm: Option<PathBuf>,
     /// Jan `data` directory containing `threads/`.
     pub jan: Option<PathBuf>,
+    /// Cursor `User` directory containing `globalStorage/state.vscdb` and
+    /// `workspaceStorage/*/state.vscdb`.
+    pub cursor: Option<PathBuf>,
 }
 
 impl WatcherRoots {
@@ -44,6 +47,7 @@ impl WatcherRoots {
             open_webui: default_open_webui_root(),
             anythingllm: default_anythingllm_root(),
             jan: default_jan_root(),
+            cursor: default_cursor_root(),
         }
     }
 
@@ -59,7 +63,14 @@ impl WatcherRoots {
             open_webui: None,
             anythingllm: None,
             jan: None,
+            cursor: None,
         }
+    }
+
+    /// Attach an explicit Cursor `User` directory.
+    pub fn with_cursor(mut self, cursor: Option<PathBuf>) -> Self {
+        self.cursor = cursor;
+        self
     }
 
     /// Attach an explicit Codex sessions root.
@@ -140,6 +151,16 @@ fn default_opencode_root() -> Option<PathBuf> {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    for env_key in ["LOCALAPPDATA", "APPDATA"] {
+        if let Some(base) = non_empty_env(env_key) {
+            let candidate = base.join("opencode");
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+    }
+
     data_home.map(|data_home| data_home.join("opencode"))
 }
 
@@ -193,7 +214,7 @@ fn default_vscode_agents_roots() -> Vec<PathBuf> {
         let Some(home) = home_dir() else {
             return Vec::new();
         };
-        ["Code", "Code - Insiders", "VSCodium", "Cursor"]
+        ["Code", "Code - Insiders", "VSCodium", "Cursor", "Windsurf"]
             .into_iter()
             .map(|app| {
                 home.join("Library/Application Support")
@@ -205,7 +226,7 @@ fn default_vscode_agents_roots() -> Vec<PathBuf> {
         let Some(app_data) = non_empty_env("APPDATA") else {
             return Vec::new();
         };
-        ["Code", "Code - Insiders", "VSCodium", "Cursor"]
+        ["Code", "Code - Insiders", "VSCodium", "Cursor", "Windsurf"]
             .into_iter()
             .map(|app| app_data.join(app).join("User"))
             .collect()
@@ -215,7 +236,7 @@ fn default_vscode_agents_roots() -> Vec<PathBuf> {
         let Some(config_home) = config_home else {
             return Vec::new();
         };
-        ["Code", "Code - Insiders", "VSCodium", "Cursor"]
+        ["Code", "Code - Insiders", "VSCodium", "Cursor", "Windsurf"]
             .into_iter()
             .map(|app| config_home.join(app).join("User"))
             .collect()
@@ -264,7 +285,7 @@ fn default_open_webui_root() -> Option<PathBuf> {
 
     let home = home_dir()?;
     for candidate in [home.join(".open-webui"), home.join("open-webui")] {
-        if candidate.join("webui.db").is_file() {
+        if candidate.join("webui.db").is_file() || candidate.join("data/webui.db").is_file() {
             return Some(candidate);
         }
     }
@@ -291,20 +312,48 @@ fn default_anythingllm_root() -> Option<PathBuf> {
     config_home.map(|config| config.join("anythingllm-desktop/storage"))
 }
 
+fn default_cursor_root() -> Option<PathBuf> {
+    if let Some(explicit) = non_empty_env("CHATISTORY_CURSOR_DIR") {
+        return Some(explicit);
+    }
+
+    if cfg!(target_os = "macos") {
+        return home_dir().map(|home| home.join("Library/Application Support/Cursor/User"));
+    }
+    if cfg!(target_os = "windows") {
+        return non_empty_env("APPDATA").map(|app_data| app_data.join("Cursor/User"));
+    }
+    let config_home =
+        non_empty_env("XDG_CONFIG_HOME").or_else(|| home_dir().map(|home| home.join(".config")));
+    config_home.map(|config| config.join("Cursor/User"))
+}
+
 /// Jan stores each thread under `<data dir>/threads/<thread_id>/`.
 fn default_jan_root() -> Option<PathBuf> {
     if let Some(explicit) = non_empty_env("JAN_DATA_DIR") {
         return Some(explicit);
     }
 
-    let candidates: Vec<PathBuf> = if cfg!(target_os = "macos") {
+    let mut candidates: Vec<PathBuf> = if cfg!(target_os = "macos") {
         home_dir()
-            .map(|home| vec![home.join("Library/Application Support/Jan/data")])
+            .map(|home| {
+                vec![
+                    home.join("Library/Application Support/Jan/data"),
+                    home.join("jan/data"),
+                    home.join("jan"),
+                ]
+            })
             .unwrap_or_default()
     } else if cfg!(target_os = "windows") {
-        non_empty_env("APPDATA")
-            .map(|app_data| vec![app_data.join("Jan/data")])
-            .unwrap_or_default()
+        let mut paths = Vec::new();
+        if let Some(app_data) = non_empty_env("APPDATA") {
+            paths.push(app_data.join("Jan/data"));
+        }
+        if let Some(home) = home_dir() {
+            paths.push(home.join("jan/data"));
+            paths.push(home.join("jan"));
+        }
+        paths
     } else {
         let data_home = non_empty_env("XDG_DATA_HOME")
             .or_else(|| home_dir().map(|home| home.join(".local/share")));
@@ -314,9 +363,28 @@ fn default_jan_root() -> Option<PathBuf> {
         }
         if let Some(home) = home_dir() {
             paths.push(home.join("jan/data"));
+            paths.push(home.join("jan"));
         }
         paths
     };
+
+    // Respect Jan's `settings.json` `data_folder` pointer when present.
+    let settings_candidates: Vec<PathBuf> = candidates
+        .iter()
+        .map(|candidate| candidate.join("settings.json"))
+        .collect();
+    for settings in settings_candidates {
+        if let Ok(text) = std::fs::read_to_string(&settings) {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                if let Some(folder) = value.get("data_folder").and_then(|v| v.as_str()) {
+                    let trimmed = folder.trim();
+                    if !trimmed.is_empty() {
+                        candidates.insert(0, PathBuf::from(trimmed));
+                    }
+                }
+            }
+        }
+    }
 
     if let Some(existing) = candidates
         .iter()

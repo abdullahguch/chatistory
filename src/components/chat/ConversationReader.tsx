@@ -137,8 +137,14 @@ export function ConversationReader({
         )}
       </header>
 
-      <div className="min-h-0 flex-1 overflow-hidden">
-        {error ? (
+      <div className="min-h-0 flex-1 overflow-hidden flex flex-col">
+        {error && detail ? (
+          <div className="mx-5 mt-3 flex items-start gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-100">
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+            <span>Refresh failed: {error}</span>
+          </div>
+        ) : null}
+        {error && !detail ? (
           <div className="m-5 flex items-start gap-2 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-200">
             <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
             <div>
@@ -152,7 +158,9 @@ export function ConversationReader({
             Loading conversation…
           </div>
         ) : detail ? (
-          <ChatThread detail={detail} highlightMessageId={highlightMessageId} />
+          <div className="min-h-0 flex-1">
+            <ChatThread detail={detail} highlightMessageId={highlightMessageId} />
+          </div>
         ) : null}
       </div>
     </section>

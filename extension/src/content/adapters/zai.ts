@@ -1,11 +1,13 @@
 import type { IngestConversationPayload } from "@chatistory/shared";
 import type { Adapter } from "./types";
-import { asString, hashString } from "./util";
+import { asArray, asString, hashString, isRecord } from "./util";
 import {
   buildTurnPayload,
   captureDomConversation,
   extractPromptText,
+  mergeCumulativeText,
   normalizeTreeChat,
+  parseJsonLines,
   readOpenAiStream,
   requestRecord,
   tryParseJson,
@@ -40,18 +42,45 @@ export function normalizeChat(
   return normalizeTreeChat(raw, { platform: "zai", fallbackId });
 }
 
-/** GLM web completions stream OpenAI-style deltas. */
+/** GLM web completions stream OpenAI-style deltas, Z.ai `data.delta_content`, or ChatGLM `parts`. */
 export function normalizeCompletion(
   bodyText: string,
   url: URL,
   requestBody?: string | null,
 ): IngestConversationPayload | null {
   const answer = readOpenAiStream(bodyText);
-  if (!answer.text && !answer.thinking) return null;
+  let text = answer.text;
+  let thinking = answer.thinking;
+  let streamConvId = "";
+
+  if (!text && !thinking) {
+    for (const frame of parseJsonLines(bodyText)) {
+      if (!isRecord(frame)) continue;
+      streamConvId =
+        asString(frame.conversation_id) ||
+        asString(frame.chat_id) ||
+        streamConvId;
+      for (const part of asArray(frame.parts)) {
+        if (!isRecord(part)) continue;
+        for (const item of asArray(part.content)) {
+          if (!isRecord(item)) continue;
+          const chunk = asString(item.text);
+          if (!chunk) continue;
+          if (item.type === "think" || item.type === "reasoning") {
+            thinking = mergeCumulativeText(thinking, chunk);
+          } else {
+            text = mergeCumulativeText(text, chunk);
+          }
+        }
+      }
+    }
+  }
+  if (!text && !thinking) return null;
 
   const request = requestRecord(requestBody);
   const externalId =
     chatIdFrom(url, requestBody) ||
+    streamConvId ||
     asString(request.response_id) ||
     `web-zai-${hashString(`${url.pathname}:${bodyText.slice(0, 256)}`)}`;
   const model =
@@ -64,8 +93,8 @@ export function normalizeCompletion(
     platform: "zai",
     externalId,
     prompt: extractPromptText(requestBody),
-    answer: answer.text,
-    thinking: answer.thinking,
+    answer: text,
+    thinking,
     modelSlug: model,
     metadata: { source: "zai" },
   });
@@ -88,20 +117,26 @@ export const zaiAdapter: Adapter = {
   matchesNetwork(url, method) {
     const upper = method.toUpperCase();
     if (upper === "GET") {
-      return /^\/api\/v[12]\/chats\/[^/?#]+$/.test(url.pathname);
+      return (
+        /^\/api\/v[12]\/chats\/[^/?#]+$/.test(url.pathname) ||
+        /^\/chatglm\/backend-api\/assistant\/conversation\/[^/?#]+\/?$/.test(url.pathname)
+      );
     }
     if (upper === "POST") {
-      return /^\/api\/v[12]\/chat\/completions\/?$/.test(url.pathname);
+      return (
+        /^\/api\/v[12]\/chat\/completions\/?$/.test(url.pathname) ||
+        /^\/chatglm\/backend-api\/assistant\/stream\/?$/.test(url.pathname)
+      );
     }
     return false;
   },
   parseNetwork(url, bodyText, _contentType, requestBody) {
     try {
-      if (/completions/.test(url.pathname)) {
+      if (/completions|\/assistant\/stream/.test(url.pathname)) {
         const payload = normalizeCompletion(bodyText, url, requestBody);
         return payload ? [payload] : [];
       }
-      const match = url.pathname.match(/\/chats\/([^/?#]+)/);
+      const match = url.pathname.match(/\/(?:chats|conversation)\/([^/?#]+)/);
       const fallbackId = match?.[1] ?? (chatIdFrom(url, requestBody) || undefined);
       const parsed = tryParseJson(bodyText.trim());
       if (parsed === undefined) return [];

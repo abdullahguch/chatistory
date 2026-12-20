@@ -168,6 +168,9 @@ pub fn build_payload(
             .filter(|value| *value < versions.len())
             .unwrap_or(0);
 
+        let step_parent = previous.clone();
+        let mut selected_id: Option<String> = None;
+
         for (version_index, version) in versions.iter().enumerate() {
             let Some(version) = version.as_object() else {
                 continue;
@@ -184,7 +187,7 @@ pub fn build_payload(
             }
             let id = format!("{conversation_id}:m{index}.v{version_index}");
             let text = rendered.text_or_placeholder("_[image]_");
-            for (asset_index, content) in rendered.prepared.into_iter().enumerate() {
+            for (asset_index, content) in rendered.prepared {
                 prepared.push(PreparedAsset {
                     message_index: messages.len(),
                     asset_index,
@@ -201,7 +204,7 @@ pub fn build_payload(
             }
             messages.push(IngestMessage {
                 external_message_id: id.clone(),
-                external_parent_id: previous.clone(),
+                external_parent_id: step_parent.clone(),
                 role,
                 content_markdown: text,
                 thinking_markdown: rendered.thinking,
@@ -215,8 +218,11 @@ pub fn build_payload(
                 raw_payload_json: None,
             });
             if version_index == selected {
-                previous = Some(id);
+                selected_id = Some(id);
             }
+        }
+        if let Some(id) = selected_id {
+            previous = Some(id);
         }
     }
 
@@ -292,15 +298,22 @@ fn render_version(home: Option<&Path>, version: &Map<String, Value>) -> Rendered
     }
 
     render_content_with(version.get("content"), |block| {
-        if block.get("fileType").and_then(Value::as_str) != Some("image") {
-            return None;
-        }
         let home = home?;
         let identifier = block
             .get("fileIdentifier")
             .or_else(|| block.get("identifier"))
             .and_then(Value::as_str)?;
-        image_path(home, identifier).and_then(|path| local_file_asset(&path, AssetType::Image))
+        let file_type = block
+            .get("fileType")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let asset_type = if file_type == "image" {
+            AssetType::Image
+        } else {
+            AssetType::Document
+        };
+        image_path(home, identifier).and_then(|path| local_file_asset(&path, asset_type))
     })
 }
 
@@ -363,12 +376,38 @@ fn render_steps(home: Option<&Path>, steps: Option<&Value>) -> RenderedContent {
                     parts.push(format!("**Tool call: {name}**\n```json\n{arguments}\n```"));
                 }
                 "toolCallResult" => {
-                    let content = block.get("content").and_then(Value::as_str).unwrap_or("");
+                    let content = match block.get("content") {
+                        Some(Value::String(text)) => text.clone(),
+                        Some(other) => pretty_json(other),
+                        None => String::new(),
+                    };
                     if !content.trim().is_empty() {
                         parts.push(format!(
                             "**Tool result**\n```text\n{}\n```",
                             content.trim_end()
                         ));
+                    }
+                }
+                "file" | "image" => {
+                    if let Some(home) = home {
+                        if let Some(identifier) = block
+                            .get("fileIdentifier")
+                            .or_else(|| block.get("identifier"))
+                            .and_then(Value::as_str)
+                        {
+                            let is_img = block_type == "image"
+                                || block.get("fileType").and_then(Value::as_str) == Some("image");
+                            let kind = if is_img {
+                                AssetType::Image
+                            } else {
+                                AssetType::Document
+                            };
+                            if let Some((asset, prep)) =
+                                image_path(home, identifier).and_then(|p| local_file_asset(&p, kind))
+                            {
+                                rendered.push_asset(asset, prep);
+                            }
+                        }
                     }
                 }
                 _ => {
@@ -422,13 +461,10 @@ fn strip_channel_markup(text: &str) -> String {
     output.trim().to_string()
 }
 
-/// Spread message timestamps over the conversation window so the UI does not
-/// render every turn at the exact same millisecond.
-fn format_message_time(created_at: i64, updated_at: i64, index: usize) -> i64 {
-    if index == 0 || updated_at <= created_at {
-        return created_at;
-    }
-    created_at + ((updated_at - created_at) / 4).min(index as i64 * 1_000)
+/// Spread message timestamps deterministically from `created_at` so later
+/// turns never mutate earlier messages' timestamps.
+fn format_message_time(created_at: i64, _updated_at: i64, index: usize) -> i64 {
+    created_at + index as i64 * 1_000
 }
 
 #[cfg(test)]

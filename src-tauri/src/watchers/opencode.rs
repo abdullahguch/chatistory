@@ -12,10 +12,12 @@
 //! part files exist. `session.id` becomes `external_id`, `session.title` the
 //! title and `session.directory` the workspace path.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
+use rusqlite::types::Value as SqlValue;
 use serde_json::{Map, Value};
 use walkdir::WalkDir;
 
@@ -27,12 +29,46 @@ use crate::ingest::{
 use crate::util::{decode_base64, now_millis, parse_rfc3339_millis, truncate_title};
 use crate::vault::Vault;
 
+use super::common::{table_exists, ReadOnlyDb};
 use super::AdapterScan;
 
 const MAX_PART_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Whether a filesystem path belongs to the OpenCode session store.
+type SqliteSeenKey = (PathBuf, String);
+type SqliteSeenVal = (i64, usize);
+
+fn sqlite_seen() -> &'static Mutex<HashMap<SqliteSeenKey, SqliteSeenVal>> {
+    static SEEN: OnceLock<Mutex<HashMap<SqliteSeenKey, SqliteSeenVal>>> = OnceLock::new();
+    SEEN.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn is_opencode_db_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    lower == "opencode.db" || lower == "opencode.db-wal" || lower == "opencode.db-shm"
+}
+
+fn db_path_for(path: &Path) -> PathBuf {
+    let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+        return path.to_path_buf();
+    };
+    if let Some(stem) = name
+        .strip_suffix("-wal")
+        .or_else(|| name.strip_suffix("-shm"))
+    {
+        return path.with_file_name(stem);
+    }
+    path.to_path_buf()
+}
+
+/// Whether a filesystem path belongs to the OpenCode session store (v1.2+
+/// `opencode.db` SQLite database or legacy `storage/{session,message,part}/*.json`).
 pub fn is_relevant(_root: &Path, path: &Path) -> bool {
+    if is_opencode_db_file(path) {
+        return true;
+    }
     if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
         return false;
     }
@@ -95,9 +131,22 @@ fn find_session_for_message(root: &Path, message_id: &str) -> Option<String> {
     None
 }
 
-/// Full scan of every session in an OpenCode data directory.
+/// Full scan of every session in an OpenCode data directory (both modern
+/// `opencode.db` SQLite and legacy `storage/` JSON stores).
 pub fn scan_root(vault: &Vault, root: &Path) -> AdapterScan {
     let mut scan = AdapterScan::default();
+
+    let db_path = root.join("opencode.db");
+    if db_path.is_file() {
+        match ingest_sqlite_db(vault, root, &db_path) {
+            Ok((conversations, messages)) => {
+                scan.conversations += conversations;
+                scan.messages += messages;
+            }
+            Err(error) => scan.record_error(format!("{}: {error}", db_path.display())),
+        }
+    }
+
     let sessions_dir = root.join("storage").join("session");
     if !sessions_dir.is_dir() {
         return scan;
@@ -137,8 +186,12 @@ pub fn scan_root(vault: &Vault, root: &Path) -> AdapterScan {
     scan
 }
 
-/// Ingest the session referenced by a single changed file.
+/// Ingest the session(s) referenced by a changed SQLite DB or JSON file.
 pub fn ingest_file(vault: &Vault, root: &Path, path: &Path) -> Result<(u64, u64)> {
+    if is_opencode_db_file(path) {
+        let db_path = db_path_for(path);
+        return ingest_sqlite_db(vault, root, &db_path);
+    }
     let session_id = session_id_for_path(root, path).ok_or_else(|| {
         ChatistoryError::NotFound(format!("OpenCode session for {}", path.display()))
     })?;
@@ -320,10 +373,17 @@ pub fn build_payload(
             .get("modelID")
             .or_else(|| object.get("modelId"))
             .or_else(|| object.get("model"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
+            .and_then(|value| match value {
+                Value::String(text) => Some(text.trim().to_string()),
+                Value::Object(map) => map
+                    .get("modelID")
+                    .or_else(|| map.get("modelId"))
+                    .or_else(|| map.get("id"))
+                    .and_then(Value::as_str)
+                    .map(|text| text.trim().to_string()),
+                _ => None,
+            })
+            .filter(|value| !value.is_empty());
 
         let created = object
             .get("time")
@@ -474,7 +534,7 @@ fn find_session_file(root: &Path, session_id: &str) -> Option<PathBuf> {
     let sessions_dir = root.join("storage").join("session");
     WalkDir::new(&sessions_dir)
         .min_depth(1)
-        .max_depth(2)
+        .max_depth(3)
         .into_iter()
         .flatten()
         .find(|entry| {
@@ -590,10 +650,10 @@ fn file_part_asset(
         } else if url.starts_with("http://") || url.starts_with("https://") {
             source_url = Some(url.to_string());
         } else {
-            let local_path = url.strip_prefix("file://").unwrap_or(url);
-            if let Ok(metadata) = fs::metadata(local_path) {
+            let local_path = decode_file_uri(url);
+            if let Ok(metadata) = fs::metadata(&local_path) {
                 if metadata.is_file() && metadata.len() <= MAX_PART_FILE_BYTES {
-                    if let Ok(bytes) = fs::read(local_path) {
+                    if let Ok(bytes) = fs::read(&local_path) {
                         prepared = Some(PreparedAssetContent::Bytes {
                             bytes,
                             mime_type: Some(mime_type.clone()),
@@ -639,9 +699,392 @@ fn parse_millis(value: &Value) -> Option<i64> {
         });
     }
     if let Some(number) = value.as_f64() {
-        return Some((number * 1000.0).round() as i64);
+        return Some(if number < 100_000_000_000.0 {
+            (number * 1000.0).round() as i64
+        } else {
+            number.round() as i64
+        });
     }
     value.as_str().and_then(parse_rfc3339_millis)
+}
+
+fn decode_file_uri(raw: &str) -> String {
+    let mut path = raw.strip_prefix("file://").unwrap_or(raw).to_string();
+    // Handle Windows file:///C:/... URIs.
+    if cfg!(windows) && path.starts_with('/') && path.as_bytes().get(2) == Some(&b':') {
+        path.remove(0);
+    }
+    // Percent-decode `%20` etc.
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(b) = u8::from_str_radix(hex, 16) {
+                    out.push(b);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn table_columns(conn: &rusqlite::Connection, table: &str) -> HashSet<String> {
+    let mut cols = HashSet::new();
+    let pragma = format!("PRAGMA table_info(\"{}\")", table.replace('"', "\"\""));
+    if let Ok(mut stmt) = conn.prepare(&pragma) {
+        if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) {
+            for col in rows.flatten() {
+                cols.insert(col);
+            }
+        }
+    }
+    cols
+}
+
+fn sql_to_string(value: SqlValue) -> Option<String> {
+    match value {
+        SqlValue::Text(text) => Some(text),
+        SqlValue::Blob(bytes) => String::from_utf8(bytes).ok(),
+        _ => None,
+    }
+}
+
+/// Read OpenCode v1.2+ `opencode.db` SQLite store (`session`, `message`, `part`).
+fn ingest_sqlite_db(vault: &Vault, root: &Path, db_path: &Path) -> Result<(u64, u64)> {
+    if !db_path.is_file() {
+        return Ok((0, 0));
+    }
+    let db = ReadOnlyDb::open(db_path)?;
+    if !table_exists(&db.conn, "session") || !table_exists(&db.conn, "message") {
+        return Ok((0, 0));
+    }
+
+    let s_cols = table_columns(&db.conn, "session");
+    let m_cols = table_columns(&db.conn, "message");
+    let has_parts = table_exists(&db.conn, "part");
+    let p_cols = if has_parts {
+        table_columns(&db.conn, "part")
+    } else {
+        HashSet::new()
+    };
+
+    // Load sessions.
+    let s_title_col = if s_cols.contains("title") { "title" } else { "''" };
+    let s_dir_col = if s_cols.contains("directory") { "directory" } else { "NULL" };
+    let s_created_col = if s_cols.contains("time_created") { "time_created" } else { "0" };
+    let s_updated_col = if s_cols.contains("time_updated") { "time_updated" } else { "0" };
+    let session_sql = format!(
+        "SELECT id, {s_title_col}, {s_dir_col}, {s_created_col}, {s_updated_col} FROM session"
+    );
+
+    let mut sessions: Vec<(String, String, Option<String>, i64, i64)> = Vec::new();
+    {
+        let mut stmt = db
+            .conn
+            .prepare(&session_sql)
+            .map_err(|e| ChatistoryError::InvalidPayload(format!("opencode.db session: {e}")))?;
+        let rows = stmt
+            .query_map([], |row| {
+                let id: String = row.get(0)?;
+                let title: Option<String> = row.get(1)?;
+                let directory: Option<String> = row.get(2)?;
+                let created: i64 = row.get::<_, Option<i64>>(3)?.unwrap_or(0);
+                let updated: i64 = row.get::<_, Option<i64>>(4)?.unwrap_or(created);
+                Ok((id, title.unwrap_or_default(), directory, created, updated))
+            })
+            .map_err(|e| ChatistoryError::InvalidPayload(format!("opencode.db session: {e}")))?;
+        for row in rows.flatten() {
+            sessions.push(row);
+        }
+    }
+
+    // Load all parts grouped by message_id.
+    let mut parts_by_msg: HashMap<String, Vec<Value>> = HashMap::new();
+    if has_parts && p_cols.contains("message_id") && p_cols.contains("data") {
+        let order_col = if p_cols.contains("time_created") {
+            "ORDER BY time_created ASC, id ASC"
+        } else {
+            ""
+        };
+        let part_sql = format!("SELECT message_id, data FROM part {order_col}");
+        if let Ok(mut stmt) = db.conn.prepare(&part_sql) {
+            if let Ok(rows) = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, SqlValue>(1)?))
+            }) {
+                for row in rows.flatten() {
+                    if let Some(json_str) = sql_to_string(row.1) {
+                        if let Ok(val) = serde_json::from_str::<Value>(&json_str) {
+                            parts_by_msg.entry(row.0).or_default().push(val);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Load messages grouped by session_id.
+    let mut msgs_by_session: HashMap<String, Vec<(String, i64, Value)>> = HashMap::new();
+    if m_cols.contains("session_id") && m_cols.contains("data") {
+        let m_created_col = if m_cols.contains("time_created") { "time_created" } else { "0" };
+        let order_col = if m_cols.contains("time_created") {
+            "ORDER BY time_created ASC, id ASC"
+        } else {
+            ""
+        };
+        let msg_sql = format!(
+            "SELECT id, session_id, {m_created_col}, data FROM message {order_col}"
+        );
+        if let Ok(mut stmt) = db.conn.prepare(&msg_sql) {
+            if let Ok(rows) = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                    row.get::<_, SqlValue>(3)?,
+                ))
+            }) {
+                for row in rows.flatten() {
+                    if let Some(json_str) = sql_to_string(row.3) {
+                        if let Ok(val) = serde_json::from_str::<Value>(&json_str) {
+                            msgs_by_session
+                                .entry(row.1)
+                                .or_default()
+                                .push((row.0, row.2, val));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let vault_root = vault.root().to_path_buf();
+    let mut ingested_convs = 0u64;
+    let mut ingested_msgs = 0u64;
+
+    for (session_id, title, directory, raw_created, raw_updated) in sessions {
+        let raw_msgs = msgs_by_session.remove(&session_id).unwrap_or_default();
+        if raw_msgs.is_empty() {
+            continue;
+        }
+        let created_at = if raw_created > 0 && raw_created < 100_000_000_000 {
+            raw_created * 1000
+        } else {
+            raw_created
+        };
+        let updated_at = if raw_updated > 0 && raw_updated < 100_000_000_000 {
+            raw_updated * 1000
+        } else {
+            raw_updated
+        };
+
+        let key = (vault_root.clone(), session_id.clone());
+        let stamp = (updated_at, raw_msgs.len());
+        if let Ok(cache) = sqlite_seen().lock() {
+            if cache.get(&key) == Some(&stamp) {
+                continue;
+            }
+        }
+
+        let mut messages: Vec<IngestMessage> = Vec::new();
+        let mut prepared_assets: Vec<PreparedAsset> = Vec::new();
+        let mut model_slug: Option<String> = None;
+
+        for (msg_id, msg_created, data_val) in raw_msgs {
+            let Some(obj) = data_val.as_object() else {
+                continue;
+            };
+            let role = match obj
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("user")
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "assistant" => MessageRole::Assistant,
+                "system" => MessageRole::System,
+                "tool" => MessageRole::Tool,
+                _ => MessageRole::User,
+            };
+
+            let msg_model = obj
+                .get("modelID")
+                .or_else(|| obj.get("modelId"))
+                .or_else(|| obj.get("model"))
+                .and_then(|v| match v {
+                    Value::String(s) => Some(s.trim().to_string()),
+                    Value::Object(m) => m
+                        .get("modelID")
+                        .or_else(|| m.get("modelId"))
+                        .or_else(|| m.get("id"))
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_string()),
+                    _ => None,
+                })
+                .filter(|s| !s.is_empty());
+            if model_slug.is_none() {
+                model_slug = msg_model.clone();
+            }
+
+            let parts = parts_by_msg
+                .remove(&msg_id)
+                .or_else(|| obj.get("parts").and_then(Value::as_array).cloned())
+                .unwrap_or_default();
+
+            let mut content_parts: Vec<String> = Vec::new();
+            let mut thinking_parts: Vec<String> = Vec::new();
+            let mut assets: Vec<IngestAssetRef> = Vec::new();
+            let mut msg_prepared: Vec<(usize, PreparedAssetContent)> = Vec::new();
+
+            for part in parts {
+                let Some(pobj) = part.as_object() else {
+                    continue;
+                };
+                match pobj.get("type").and_then(Value::as_str).unwrap_or("text") {
+                    "text" => {
+                        if let Some(text) = pobj.get("text").and_then(Value::as_str) {
+                            if !text.trim().is_empty() {
+                                content_parts.push(text.to_string());
+                            }
+                        }
+                    }
+                    "reasoning" | "thinking" => {
+                        if let Some(text) = pobj.get("text").and_then(Value::as_str) {
+                            if !text.trim().is_empty() {
+                                thinking_parts.push(text.to_string());
+                            }
+                        }
+                    }
+                    "tool" => {
+                        if let Some(rendered) = render_tool_part(pobj) {
+                            content_parts.push(rendered);
+                        }
+                    }
+                    "file" => {
+                        if let Some((asset, prep)) = file_part_asset(pobj, root) {
+                            let idx = assets.len();
+                            assets.push(asset);
+                            if let Some(prep) = prep {
+                                msg_prepared.push((idx, prep));
+                            }
+                        }
+                    }
+                    "patch" | "snapshot" | "step-start" | "step-finish" | "agent" | "compaction" => {}
+                    _ => {
+                        if let Some(text) = pobj.get("text").and_then(Value::as_str) {
+                            if !text.trim().is_empty() {
+                                content_parts.push(text.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+
+            if content_parts.is_empty() && thinking_parts.is_empty() && assets.is_empty() {
+                continue;
+            }
+
+            let parent_id = obj
+                .get("parentID")
+                .or_else(|| obj.get("parentId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty() && *v != msg_id)
+                .map(str::to_string);
+
+            let ts = obj
+                .get("time")
+                .and_then(|t| t.get("created"))
+                .and_then(parse_millis)
+                .unwrap_or_else(|| {
+                    if msg_created > 0 && msg_created < 100_000_000_000 {
+                        msg_created * 1000
+                    } else if msg_created > 0 {
+                        msg_created
+                    } else {
+                        created_at
+                    }
+                });
+
+            let message_index = messages.len();
+            for (asset_index, content) in msg_prepared {
+                prepared_assets.push(PreparedAsset {
+                    message_index,
+                    asset_index,
+                    content,
+                });
+            }
+
+            messages.push(IngestMessage {
+                external_message_id: msg_id,
+                external_parent_id: parent_id,
+                role,
+                content_markdown: content_parts.join("\n\n").trim().to_string(),
+                thinking_markdown: if thinking_parts.is_empty() {
+                    None
+                } else {
+                    Some(thinking_parts.join("\n\n").trim().to_string())
+                },
+                model_slug: msg_model,
+                created_at: ts,
+                assets,
+                raw_payload_json: None,
+            });
+        }
+
+        if messages.is_empty() {
+            continue;
+        }
+
+        let resolved_title = if title.trim().is_empty() {
+            messages
+                .iter()
+                .find(|m| m.role == MessageRole::User && !m.content_markdown.trim().is_empty())
+                .map(|m| truncate_title(&m.content_markdown, 80))
+                .unwrap_or_else(|| "OpenCode session".to_string())
+        } else {
+            truncate_title(&title, 120)
+        };
+
+        let mut metadata = Map::new();
+        metadata.insert("origin".into(), Value::from("opencode_sqlite"));
+        let payload = IngestConversationPayload {
+            schema_version: 1,
+            platform: Platform::Opencode,
+            source_type: SourceType::DesktopWatcher,
+            external_id: session_id,
+            title: resolved_title,
+            model_slug,
+            workspace_path: directory.filter(|d| !d.trim().is_empty()),
+            created_at: if created_at > 0 { created_at } else { now_millis() },
+            updated_at: updated_at.max(created_at),
+            metadata,
+            messages,
+            replace_messages: false,
+        };
+
+        let outcome = process_payload(vault.db(), &payload)?;
+        if !prepared_assets.is_empty() {
+            let _ = persist_payload_assets(vault, &payload, &prepared_assets);
+        }
+        if let Ok(mut cache) = sqlite_seen().lock() {
+            cache.insert(key, stamp);
+        }
+        if outcome.created_conversation
+            || outcome.inserted_messages > 0
+            || outcome.updated_messages > 0
+        {
+            ingested_convs += 1;
+            ingested_msgs += (outcome.inserted_messages + outcome.updated_messages) as u64;
+        }
+    }
+
+    Ok((ingested_convs, ingested_msgs))
 }
 
 fn pretty_json(value: &Value) -> String {

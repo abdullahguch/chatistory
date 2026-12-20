@@ -55,8 +55,10 @@ export function normalizeStream(
   const request = requestRecord(requestBody);
   const externalId =
     stream.conversationId ||
+    url.searchParams.get("cid") ||
     url.searchParams.get("chatId") ||
     url.searchParams.get("conversationId") ||
+    asString(request.cid) ||
     asString(request.chatId) ||
     asString(request.conversationId) ||
     `web-you-${hashString(`${url.pathname}:${bodyText.slice(0, 256)}`)}`;
@@ -79,12 +81,18 @@ function captureFromDom(
   doc: Document,
   location: Location,
 ): IngestConversationPayload | null {
-  return captureDomConversation(doc, location, {
+  const captured = captureDomConversation(doc, location, {
     platform: "you_com",
     idPattern: /\/chat\/([0-9a-zA-Z-]{8,})/,
     titleSuffixes: [/\s*[-|·]\s*(You\.com|YouChat)\s*$/i],
     seed: "you-com",
   });
+  if (captured && !captured.external_id.startsWith("web-")) return captured;
+  const cid = new URLSearchParams(location.search).get("cid")?.trim();
+  if (captured && cid) {
+    return { ...captured, external_id: cid };
+  }
+  return captured;
 }
 
 export const youComAdapter: Adapter = {
@@ -92,7 +100,10 @@ export const youComAdapter: Adapter = {
   matchesNetwork(url, method) {
     const upper = method.toUpperCase();
     if (upper === "GET") {
-      return /^\/api\/streamingSearch\/?$/.test(url.pathname);
+      return (
+        /^\/api\/streamingSearch\/?$/.test(url.pathname) ||
+        /^\/api\/(?:getChat|chat\/)/.test(url.pathname)
+      );
     }
     if (upper === "POST") {
       return /^\/api\/chat\/?$/.test(url.pathname);

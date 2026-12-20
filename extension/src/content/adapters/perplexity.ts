@@ -7,7 +7,7 @@ import {
   cleanTitle,
   extractPromptText,
   finalizeWebPayload,
-  mergeStreamText,
+  mergeCumulativeText,
   normalizeWebMessages,
   parseJsonLines,
   requestRecord,
@@ -33,9 +33,12 @@ function blockContent(blocks: unknown): unknown[] {
       const answer = asString(markdown.answer);
       if (answer) parts.push({ type: "text", text: answer });
       for (const chunk of asArray(markdown.chunks)) {
-        if (!isRecord(chunk)) continue;
-        const text = asString(chunk.markdown) || asString(chunk.text);
-        if (text) parts.push({ type: "text", text });
+        if (typeof chunk === "string") {
+          if (chunk.trim()) parts.push({ type: "text", text: chunk });
+        } else if (isRecord(chunk)) {
+          const text = asString(chunk.markdown) || asString(chunk.text);
+          if (text) parts.push({ type: "text", text });
+        }
       }
     }
     const media = isRecord(block.media_block) ? block.media_block : null;
@@ -54,27 +57,71 @@ function blockContent(blocks: unknown): unknown[] {
 
 function threadMessages(raw: unknown): Record<string, unknown>[] {
   const records: Record<string, unknown>[] = [];
+  let previousId: string | null = null;
   for (const entry of entryRecords(raw)) {
     const id =
       asString(entry.entry_uuid) ||
       asString(entry.uuid) ||
       asString(entry.id);
     if (!id) continue;
-    const isUser =
-      typeof entry.query_str === "string" && entry.query_str.trim().length > 0;
-    const content = isUser ? entry.query_str : blockContent(entry.blocks);
+    const queryStr = typeof entry.query_str === "string" ? entry.query_str.trim() : "";
+    const blocks = blockContent(entry.blocks);
+    const fallbackAnswer =
+      typeof entry.answer === "string" && entry.answer.trim()
+        ? [{ type: "text", text: entry.answer }]
+        : typeof entry.text === "string" && entry.text.trim()
+          ? [{ type: "text", text: entry.text }]
+          : [];
+    const answerContent = blocks.length > 0 ? blocks : fallbackAnswer;
     const parent =
       asString(entry.parent_uuid) ||
       asString(entry.parent_entry_uuid) ||
-      asString(entry.parent_id);
-    records.push({
-      id,
-      parent_id: parent || null,
-      role: isUser ? "user" : "assistant",
-      content,
-      created_at: entry.entry_created_datetime ?? entry.created_at ?? entry.timestamp,
-      model: entry.model,
-    });
+      asString(entry.parent_id) ||
+      previousId ||
+      null;
+    const createdAt = entry.entry_created_datetime ?? entry.created_at ?? entry.timestamp;
+
+    if (queryStr && answerContent.length > 0) {
+      const userId = `${id}-user`;
+      const assistantId = `${id}-assistant`;
+      records.push({
+        id: userId,
+        parent_id: parent,
+        role: "user",
+        content: queryStr,
+        created_at: createdAt,
+        model: entry.model,
+      });
+      records.push({
+        id: assistantId,
+        parent_id: userId,
+        role: "assistant",
+        content: answerContent,
+        created_at: createdAt,
+        model: entry.model,
+      });
+      previousId = assistantId;
+    } else if (queryStr) {
+      records.push({
+        id,
+        parent_id: parent,
+        role: "user",
+        content: queryStr,
+        created_at: createdAt,
+        model: entry.model,
+      });
+      previousId = id;
+    } else if (answerContent.length > 0) {
+      records.push({
+        id,
+        parent_id: parent,
+        role: "assistant",
+        content: answerContent,
+        created_at: createdAt,
+        model: entry.model,
+      });
+      previousId = id;
+    }
   }
   return records;
 }
@@ -135,11 +182,40 @@ export function normalizeAskStream(
   for (const value of parseJsonLines(bodyText)) {
     if (!isRecord(value)) continue;
     if (typeof value.text === "string" && value.text) {
-      answer = mergeStreamText(answer, value.text);
+      const maybeSteps = tryParseJson(value.text.trim());
+      if (Array.isArray(maybeSteps)) {
+        for (const step of maybeSteps) {
+          if (!isRecord(step)) continue;
+          const stepContent = isRecord(step.content) ? step.content : null;
+          if (stepContent && typeof stepContent.answer === "string") {
+            const inner = tryParseJson(stepContent.answer.trim());
+            if (isRecord(inner) && typeof inner.answer === "string") {
+              answer = mergeCumulativeText(answer, inner.answer);
+            } else {
+              answer = mergeCumulativeText(answer, stepContent.answer);
+            }
+          } else if (typeof step.answer === "string") {
+            answer = mergeCumulativeText(answer, step.answer);
+          }
+        }
+      } else {
+        answer = mergeCumulativeText(answer, value.text);
+      }
+    }
+    if (typeof value.answer === "string" && value.answer) {
+      answer = mergeCumulativeText(answer, value.answer);
+    }
+    const blockParts = blockContent(value.blocks);
+    if (blockParts.length > 0) {
+      const combined = blockParts
+        .filter((part): part is { text: string } => isRecord(part) && typeof part.text === "string")
+        .map((part) => part.text)
+        .join("");
+      if (combined.trim()) answer = mergeCumulativeText(answer, combined);
     }
     const step = isRecord(value.step) ? value.step : null;
     if (step && typeof step.text === "string") {
-      thinking = mergeStreamText(thinking, step.text);
+      thinking = mergeCumulativeText(thinking, step.text);
     }
     backendId =
       asString(value.backend_uuid) ||
@@ -185,7 +261,7 @@ export const perplexityAdapter: Adapter = {
   matchesNetwork(url, method) {
     const upper = method.toUpperCase();
     if (upper === "GET") {
-      return /^\/api\/thread\/[^/?#]+\/?$/.test(url.pathname);
+      return /^\/(?:api|rest)\/thread\/[^/?#]+\/?$/.test(url.pathname);
     }
     if (upper === "POST") {
       return /^\/rest\/sse\/perplexity_ask\/?$/.test(url.pathname);
@@ -198,7 +274,7 @@ export const perplexityAdapter: Adapter = {
         const payload = normalizeAskStream(bodyText, url, requestBody);
         return payload ? [payload] : [];
       }
-      const match = url.pathname.match(/\/api\/thread\/([^/?#]+)/);
+      const match = url.pathname.match(/\/(?:api|rest)\/thread\/([^/?#]+)/);
       const parsed = tryParseJson(bodyText.trim());
       if (parsed === undefined) return [];
       const payload = normalizeThread(parsed, match?.[1]);

@@ -136,7 +136,9 @@ pub fn store_asset_bytes(
             ensure_message_exists(transaction, asset.conversation_id, message_id)?;
         }
 
-        if let Some(existing) = find_existing_asset(transaction, asset.conversation_id, &sha256)? {
+        if let Some(existing) =
+            find_existing_asset_for_message(transaction, asset.conversation_id, asset.message_id, &sha256)?
+        {
             let mut existing = existing;
             if let Some(message_id) = asset.message_id {
                 if existing.message_id.is_none() {
@@ -150,10 +152,31 @@ pub fn store_asset_bytes(
             return Ok(existing.into_stored(asset.conversation_id, true));
         }
 
-        let relative_path =
-            asset_relative_path(&platform, asset.conversation_id, &sha256, &mime_type)?;
-        let target = resolve_asset_path(vault_root, &relative_path)?;
-        write_asset_file(&target, bytes)?;
+        let reusable = find_existing_asset(transaction, asset.conversation_id, &sha256)?;
+        let (relative_path, effective_mime, effective_byte_size) = match &reusable {
+            Some(existing) => {
+                let target = resolve_asset_path(vault_root, &existing.relative_path)?;
+                if !target.is_file() {
+                    write_asset_file(&target, bytes)?;
+                }
+                (
+                    existing.relative_path.clone(),
+                    if mime_type == "application/octet-stream" {
+                        existing.mime_type.clone()
+                    } else {
+                        mime_type.clone()
+                    },
+                    existing.byte_size,
+                )
+            }
+            None => {
+                let relative_path =
+                    asset_relative_path(&platform, asset.conversation_id, &sha256, &mime_type)?;
+                let target = resolve_asset_path(vault_root, &relative_path)?;
+                write_asset_file(&target, bytes)?;
+                (relative_path, mime_type.clone(), byte_size)
+            }
+        };
 
         let id = Uuid::now_v7().to_string();
         let created_at = now_millis();
@@ -169,12 +192,12 @@ pub fn store_asset_bytes(
                 asset.conversation_id,
                 asset.message_id,
                 asset.asset_type.as_str(),
-                mime_type,
+                effective_mime,
                 original_filename,
                 relative_path,
                 source_url,
                 sha256,
-                byte_size,
+                effective_byte_size,
                 created_at,
             ],
         )?;
@@ -184,16 +207,119 @@ pub fn store_asset_bytes(
             conversation_id: asset.conversation_id.to_string(),
             message_id: asset.message_id.map(str::to_string),
             asset_type: asset.asset_type,
-            mime_type,
+            mime_type: effective_mime,
             original_filename,
             relative_path,
             source_url: source_url.clone(),
             sha256,
-            byte_size,
+            byte_size: effective_byte_size,
             created_at,
-            deduplicated: false,
+            deduplicated: reusable.is_some(),
         })
     })
+}
+
+/// Decode a `data:[<mediatype>][;base64],<data>` URL into `(bytes, mime_type)`.
+pub fn decode_data_url(url: &str) -> Option<(Vec<u8>, Option<String>)> {
+    let rest = url.trim().strip_prefix("data:")?;
+    let (header, data) = rest.split_once(',')?;
+    let is_base64 = header
+        .split(';')
+        .any(|part| part.trim().eq_ignore_ascii_case("base64"));
+    let mime = header
+        .split(';')
+        .next()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.contains('/'))
+        .map(str::to_string);
+
+    let bytes = if is_base64 {
+        crate::util::decode_base64(data)?
+    } else {
+        percent_decode(data)
+    };
+    Some((bytes, mime))
+}
+
+fn percent_decode(input: &str) -> Vec<u8> {
+    let bytes = input.as_bytes();
+    let mut output = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let Ok(text) = std::str::from_utf8(&bytes[index + 1..index + 3]) {
+                if let Ok(byte) = u8::from_str_radix(text, 16) {
+                    output.push(byte);
+                    index += 3;
+                    continue;
+                }
+            }
+        }
+        output.push(bytes[index]);
+        index += 1;
+    }
+    output
+}
+
+/// Prepare assets that do not require network downloads (`inline_text_content`,
+/// `sha256` pre-uploads, and `data:` URLs). Returns `(local_prepared, remote_refs)`.
+pub fn prepare_local_assets(
+    payload: &IngestConversationPayload,
+) -> (Vec<PreparedAsset>, Vec<(usize, usize, String, AssetType)>) {
+    let mut local = Vec::new();
+    let mut remote = Vec::new();
+
+    for (message_index, message) in payload.messages.iter().enumerate() {
+        for (asset_index, asset) in message.assets.iter().enumerate() {
+            if let Some(text) = &asset.inline_text_content {
+                local.push(PreparedAsset {
+                    message_index,
+                    asset_index,
+                    content: PreparedAssetContent::Bytes {
+                        bytes: text.as_bytes().to_vec(),
+                        mime_type: None,
+                    },
+                });
+            } else if let Some(sha256) = &asset.sha256 {
+                local.push(PreparedAsset {
+                    message_index,
+                    asset_index,
+                    content: PreparedAssetContent::PreUploaded {
+                        sha256: sha256.clone(),
+                    },
+                });
+            } else if let Some(url) = &asset.source_url {
+                if url.trim_start().starts_with("data:") {
+                    match decode_data_url(url) {
+                        Some((bytes, mime_type)) => local.push(PreparedAsset {
+                            message_index,
+                            asset_index,
+                            content: PreparedAssetContent::Bytes { bytes, mime_type },
+                        }),
+                        None => local.push(PreparedAsset {
+                            message_index,
+                            asset_index,
+                            content: PreparedAssetContent::Failed(
+                                "invalid data: URL in asset source_url".to_string(),
+                            ),
+                        }),
+                    }
+                } else {
+                    remote.push((message_index, asset_index, url.clone(), asset.asset_type));
+                }
+            } else {
+                local.push(PreparedAsset {
+                    message_index,
+                    asset_index,
+                    content: PreparedAssetContent::Failed(
+                        "asset has no source_url, inline_text_content or sha256".to_string(),
+                    ),
+                });
+            }
+        }
+    }
+
+    (local, remote)
 }
 
 /// Persist every prepared asset belonging to an ingested payload.
@@ -326,6 +452,20 @@ fn attach_existing_asset(
     }
 
     database.with_transaction(|transaction| {
+        if let Some(existing) =
+            find_existing_asset_for_message(transaction, conversation_id, message_id, &sha256)?
+        {
+            if let Some(message_id) = message_id {
+                if existing.message_id.is_none() {
+                    transaction.execute(
+                        "UPDATE assets SET message_id = ?1 WHERE id = ?2",
+                        params![message_id, existing.id],
+                    )?;
+                }
+            }
+            return Ok(());
+        }
+
         let existing =
             find_existing_asset(transaction, conversation_id, &sha256)?.ok_or_else(|| {
                 ChatistoryError::NotFound(format!(
@@ -338,6 +478,28 @@ fn attach_existing_asset(
                 transaction.execute(
                     "UPDATE assets SET message_id = ?1 WHERE id = ?2",
                     params![message_id, existing.id],
+                )?;
+            } else if existing.message_id.as_deref() != Some(message_id) {
+                let id = Uuid::now_v7().to_string();
+                transaction.execute(
+                    "INSERT INTO assets (
+                        id, conversation_id, message_id, asset_type, mime_type,
+                        original_filename, relative_path, source_url, sha256,
+                        byte_size, download_status, created_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'completed', ?11)",
+                    params![
+                        id,
+                        conversation_id,
+                        message_id,
+                        existing.asset_type,
+                        existing.mime_type,
+                        existing.original_filename,
+                        existing.relative_path,
+                        existing.source_url,
+                        existing.sha256,
+                        existing.byte_size,
+                        now_millis(),
+                    ],
                 )?;
             }
         }
@@ -378,6 +540,61 @@ fn ensure_message_exists(
     }
 }
 
+fn find_existing_asset_for_message(
+    transaction: &Transaction<'_>,
+    conversation_id: &str,
+    message_id: Option<&str>,
+    sha256: &str,
+) -> Result<Option<ExistingAsset>> {
+    let exact = match message_id {
+        Some(message_id) => transaction
+            .query_row(
+                "SELECT id, message_id, relative_path, sha256, byte_size, asset_type,
+                        mime_type, original_filename, source_url, created_at
+                 FROM assets
+                 WHERE conversation_id = ?1 AND sha256 = ?2 AND message_id = ?3
+                 ORDER BY created_at ASC
+                 LIMIT 1",
+                params![conversation_id, sha256, message_id],
+                row_to_existing_asset,
+            )
+            .optional()?,
+        None => transaction
+            .query_row(
+                "SELECT id, message_id, relative_path, sha256, byte_size, asset_type,
+                        mime_type, original_filename, source_url, created_at
+                 FROM assets
+                 WHERE conversation_id = ?1 AND sha256 = ?2 AND message_id IS NULL
+                 ORDER BY created_at ASC
+                 LIMIT 1",
+                params![conversation_id, sha256],
+                row_to_existing_asset,
+            )
+            .optional()?,
+    };
+    if exact.is_some() {
+        return Ok(exact);
+    }
+
+    if message_id.is_some() {
+        return transaction
+            .query_row(
+                "SELECT id, message_id, relative_path, sha256, byte_size, asset_type,
+                        mime_type, original_filename, source_url, created_at
+                 FROM assets
+                 WHERE conversation_id = ?1 AND sha256 = ?2 AND message_id IS NULL
+                 ORDER BY created_at ASC
+                 LIMIT 1",
+                params![conversation_id, sha256],
+                row_to_existing_asset,
+            )
+            .optional()
+            .map_err(ChatistoryError::from);
+    }
+
+    Ok(None)
+}
+
 fn find_existing_asset(
     transaction: &Transaction<'_>,
     conversation_id: &str,
@@ -392,23 +609,25 @@ fn find_existing_asset(
              ORDER BY created_at ASC
              LIMIT 1",
             params![conversation_id, sha256],
-            |row| {
-                Ok(ExistingAsset {
-                    id: row.get(0)?,
-                    message_id: row.get(1)?,
-                    relative_path: row.get(2)?,
-                    sha256: row.get(3)?,
-                    byte_size: row.get(4)?,
-                    asset_type: row.get(5)?,
-                    mime_type: row.get(6)?,
-                    original_filename: row.get(7)?,
-                    source_url: row.get(8)?,
-                    created_at: row.get(9)?,
-                })
-            },
+            row_to_existing_asset,
         )
         .optional()
         .map_err(ChatistoryError::from)
+}
+
+fn row_to_existing_asset(row: &rusqlite::Row<'_>) -> rusqlite::Result<ExistingAsset> {
+    Ok(ExistingAsset {
+        id: row.get(0)?,
+        message_id: row.get(1)?,
+        relative_path: row.get(2)?,
+        sha256: row.get(3)?,
+        byte_size: row.get(4)?,
+        asset_type: row.get(5)?,
+        mime_type: row.get(6)?,
+        original_filename: row.get(7)?,
+        source_url: row.get(8)?,
+        created_at: row.get(9)?,
+    })
 }
 
 /// Resolve an uploaded message reference to its internal ID.

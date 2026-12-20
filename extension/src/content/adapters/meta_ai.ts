@@ -1,4 +1,5 @@
 import type {
+  IngestAssetRef,
   IngestConversationPayload,
   IngestMessage,
 } from "@chatistory/shared";
@@ -8,6 +9,7 @@ import {
   asString,
   hashString,
   isRecord,
+  makeAssetRef,
   makeMessage,
 } from "./util";
 import {
@@ -16,12 +18,94 @@ import {
   cleanTitle,
   extractPromptText,
   finalizeWebPayload,
-  mergeStreamText,
+  mergeCumulativeText,
   parseJsonLines,
   requestRecord,
   toEpochMillis,
   tryParseJson,
 } from "./web";
+
+function stripXssiPrefix(bodyText: string): string {
+  return bodyText.replace(/^\s*for\s*\(\s*;\s*;\s*\)\s*;\s*/, "");
+}
+
+function parseMetaRequest(requestBody?: string | null): Record<string, unknown> {
+  if (!requestBody) return {};
+  const trimmed = requestBody.trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    return requestRecord(trimmed);
+  }
+  try {
+    const params = new URLSearchParams(trimmed);
+    const variables = params.get("variables");
+    if (variables) {
+      const parsed = tryParseJson(variables);
+      if (isRecord(parsed)) return { variables: parsed };
+    }
+    const q = params.get("q") || params.get("message") || params.get("prompt");
+    if (q) return { prompt: q };
+  } catch {
+    // Fallback below.
+  }
+  return requestRecord(trimmed);
+}
+
+function metaNodeAssets(node: Record<string, unknown>, messageId: string): IngestAssetRef[] {
+  const assets: IngestAssetRef[] = [];
+  const seen = new Set<string>();
+  const addImage = (url: string, idx: number) => {
+    const trimmed = url.trim();
+    if (!trimmed || seen.has(trimmed) || !/^https?:\/\//i.test(trimmed)) return;
+    seen.add(trimmed);
+    const asset = makeAssetRef({
+      externalId: `${messageId}-img-${idx}`,
+      url: trimmed,
+      mimeType: "image/jpeg",
+      filename: `meta-image-${idx + 1}.jpg`,
+      assetType: "image",
+    });
+    if (asset) assets.push(asset);
+  };
+  const visit = (value: unknown, depth = 0, insideMedia = false) => {
+    if (depth > 5 || !value) return;
+    if (Array.isArray(value)) {
+      value.forEach((item) => visit(item, depth + 1, insideMedia));
+      return;
+    }
+    if (!isRecord(value)) return;
+    const typename = asString(value.__typename).toLowerCase();
+    const isMedia = insideMedia || typename.includes("imagine");
+    if (isMedia) {
+      for (const key of ["uri", "url", "image_url", "src"]) {
+        const val = asString(value[key]);
+        if (val) addImage(val, assets.length);
+      }
+      if (isRecord(value.image) && typeof value.image.uri === "string") {
+        addImage(value.image.uri, assets.length);
+      }
+    }
+    for (const key of [
+      "imagine_card",
+      "imagine_media",
+      "media_set",
+      "medias",
+      "attachments",
+      "sections",
+      "view_model",
+      "primitive",
+      "contentRenderer",
+    ]) {
+      const enterMedia =
+        isMedia ||
+        key === "imagine_card" ||
+        key === "imagine_media" ||
+        key === "media_set";
+      if (key in value) visit(value[key], depth + 1, enterMedia);
+    }
+  };
+  visit(node);
+  return assets;
+}
 
 /** Meta AI renders user text directly and assistant text in a renderer tree. */
 function metaNodeText(node: Record<string, unknown>): string {
@@ -67,7 +151,7 @@ function nodeTimestamp(node: Record<string, unknown>): number {
 }
 
 function conversationIdFromRequest(requestBody?: string | null): string {
-  const request = requestRecord(requestBody);
+  const request = parseMetaRequest(requestBody);
   const variables = isRecord(request.variables) ? request.variables : request;
   return (
     asString(variables.conversationId) ||
@@ -79,7 +163,7 @@ function conversationIdFromRequest(requestBody?: string | null): string {
 
 /**
  * Persisted conversation history: `data.conversation.messages.edges[].node`
- * with `UserMessage` / `AssistantMessage` typenames and `branchPath` order.
+ * (or `data.xab_abra_conversation` / `data.node`) with `branchPath` order.
  */
 export function normalizeConversation(
   raw: unknown,
@@ -87,7 +171,13 @@ export function normalizeConversation(
 ): IngestConversationPayload | null {
   if (!isRecord(raw)) return null;
   const data = isRecord(raw.data) ? raw.data : raw;
-  const conversation = isRecord(data.conversation) ? data.conversation : null;
+  const conversation = isRecord(data.conversation)
+    ? data.conversation
+    : isRecord(data.xab_abra_conversation)
+      ? data.xab_abra_conversation
+      : isRecord(data.node) && isRecord(data.node.messages)
+        ? data.node
+        : null;
   if (!conversation) return null;
 
   const connection = isRecord(conversation.messages) ? conversation.messages : null;
@@ -113,11 +203,12 @@ export function normalizeConversation(
   let previous: string | null = null;
   nodes.forEach(({ node }, index) => {
     const text = metaNodeText(node);
-    if (!text) return;
     const id =
       asString(node.messageId) ||
       asString(node.id) ||
       `meta-${index}-${hashString(text.slice(0, 96))}`;
+    const assets = metaNodeAssets(node, id);
+    if (!text && assets.length === 0) return;
     if (messages.some((message) => message.external_message_id === id)) return;
     messages.push(
       makeMessage({
@@ -126,6 +217,7 @@ export function normalizeConversation(
         role: metaRole(node),
         content: text,
         createdAt: nodeTimestamp(node),
+        assets,
       }),
     );
     previous = id;
@@ -180,14 +272,14 @@ function absorbStreamValue(value: unknown, state: MetaStreamState): void {
   const chunks = composed ? asArray(composed.content) : [];
   for (const chunk of chunks) {
     if (typeof chunk === "string") {
-      state.text = mergeStreamText(state.text, chunk);
+      state.text = mergeCumulativeText(state.text, chunk);
     } else if (isRecord(chunk)) {
       const text = asString(chunk.text) || asString(chunk.content);
-      if (text) state.text = mergeStreamText(state.text, text);
+      if (text) state.text = mergeCumulativeText(state.text, text);
     }
   }
   const direct = asString(botMessage.text);
-  if (direct) state.text = mergeStreamText(state.text, direct);
+  if (direct) state.text = mergeCumulativeText(state.text, direct);
 }
 
 /** `sendMessageStream` responses are newline-delimited GraphQL envelopes. */
@@ -195,11 +287,18 @@ export function normalizeStream(
   bodyText: string,
   requestBody?: string | null,
 ): IngestConversationPayload | null {
+  const cleaned = stripXssiPrefix(bodyText);
   const state: MetaStreamState = { text: "", prompt: "", conversationId: "" };
-  for (const value of parseJsonLines(bodyText)) absorbStreamValue(value, state);
+  for (const value of parseJsonLines(cleaned)) absorbStreamValue(value, state);
   if (!state.text.trim()) return null;
 
-  const prompt = state.prompt || extractPromptText(requestBody);
+  const parsedReq = parseMetaRequest(requestBody);
+  const reqVars = isRecord(parsedReq.variables) ? parsedReq.variables : parsedReq;
+  const prompt =
+    state.prompt ||
+    asString(reqVars.message) ||
+    asString(reqVars.prompt) ||
+    extractPromptText(requestBody);
   const conversationId =
     state.conversationId ||
     conversationIdFromRequest(requestBody) ||
@@ -234,12 +333,13 @@ export const metaAiAdapter: Adapter = {
   },
   parseNetwork(_url, bodyText, _contentType, requestBody) {
     try {
-      const parsed = tryParseJson(bodyText.trim());
+      const cleaned = stripXssiPrefix(bodyText).trim();
+      const parsed = tryParseJson(cleaned);
       if (parsed !== undefined) {
         const history = normalizeConversation(parsed, requestBody);
         if (history) return [history];
       }
-      const streamed = normalizeStream(bodyText, requestBody);
+      const streamed = normalizeStream(cleaned, requestBody);
       return streamed ? [streamed] : [];
     } catch {
       return [];

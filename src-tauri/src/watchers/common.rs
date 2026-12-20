@@ -30,10 +30,20 @@ pub struct RenderedContent {
     pub text: String,
     pub thinking: Option<String>,
     pub assets: Vec<IngestAssetRef>,
-    pub prepared: Vec<PreparedAssetContent>,
+    /// `(asset_index, prepared_content)` so indices always align with `assets`
+    /// even when some asset references (e.g. remote URLs) have no local bytes.
+    pub prepared: Vec<(usize, PreparedAssetContent)>,
 }
 
 impl RenderedContent {
+    pub fn push_asset(&mut self, asset: IngestAssetRef, prepared: Option<PreparedAssetContent>) {
+        let index = self.assets.len();
+        self.assets.push(asset);
+        if let Some(prepared) = prepared {
+            self.prepared.push((index, prepared));
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.text.trim().is_empty() && self.thinking.is_none() && self.assets.is_empty()
     }
@@ -123,27 +133,18 @@ where
 
                 if is_image_type(&block_type) || is_media_file_block(&block_type, object) {
                     if let Some((asset, prepared)) = image_asset(object, rendered.assets.len()) {
-                        rendered.assets.push(asset);
-                        if let Some(prepared) = prepared {
-                            rendered.prepared.push(prepared);
-                        }
+                        rendered.push_asset(asset, prepared);
                         return;
                     }
                     if let Some((asset, prepared)) = local_asset(object) {
-                        rendered.assets.push(asset);
-                        if let Some(prepared) = prepared {
-                            rendered.prepared.push(prepared);
-                        }
+                        rendered.push_asset(asset, prepared);
                         return;
                     }
                 }
 
                 if matches!(block_type.as_str(), "audio" | "input_audio") {
                     if let Some((asset, prepared)) = audio_asset(object) {
-                        rendered.assets.push(asset);
-                        if let Some(prepared) = prepared {
-                            rendered.prepared.push(prepared);
-                        }
+                        rendered.push_asset(asset, prepared);
                         return;
                     }
                 }
@@ -609,6 +610,13 @@ impl ReadOnlyDb {
             Err(_) => open_copy(path),
         }
     }
+
+    /// Copy the database and any `-wal`/`-shm` sidecars into a temp directory
+    /// and open the snapshot read-write long enough for WAL recovery, then
+    /// enable `PRAGMA query_only = ON`.
+    pub fn open_copy(path: &Path) -> Result<Self> {
+        open_copy(path)
+    }
 }
 
 fn open_direct(path: &Path) -> Result<Connection> {
@@ -631,7 +639,9 @@ fn open_direct(path: &Path) -> Result<Connection> {
 }
 
 /// Copy `db`, `-wal` and `-shm` into a temp directory and open the snapshot.
-/// SQLite can then replay the WAL without touching the live files.
+/// Opens the **temp copy** read-write long enough for SQLite to replay any
+/// uncheckpointed WAL safely without ever touching the live source files, then
+/// enables `PRAGMA query_only = ON`.
 fn open_copy(path: &Path) -> Result<ReadOnlyDb> {
     let dir = tempfile::Builder::new()
         .prefix("chatistory-source-")
@@ -652,7 +662,19 @@ fn open_copy(path: &Path) -> Result<ReadOnlyDb> {
         }
     }
 
-    let conn = open_direct(&target)?;
+    let conn = Connection::open_with_flags(
+        &target,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| ChatistoryError::InvalidPayload(format!("{}: {error}", path.display())))?;
+    conn.busy_timeout(Duration::from_millis(750))
+        .map_err(|error| ChatistoryError::InvalidPayload(format!("{}: {error}", path.display())))?;
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
+        row.get::<_, i64>(0)
+    })
+    .map_err(|error| ChatistoryError::InvalidPayload(format!("{}: {error}", path.display())))?;
+    conn.execute_batch("PRAGMA query_only = ON;")
+        .map_err(|error| ChatistoryError::InvalidPayload(format!("{}: {error}", path.display())))?;
     Ok(ReadOnlyDb {
         conn,
         _copy_dir: Some(dir),
@@ -702,7 +724,7 @@ mod tests {
         assert_eq!(rendered.assets[0].mime_type, "image/png");
         assert!(matches!(
             rendered.prepared.first(),
-            Some(PreparedAssetContent::Bytes { .. })
+            Some((0, PreparedAssetContent::Bytes { .. }))
         ));
     }
 

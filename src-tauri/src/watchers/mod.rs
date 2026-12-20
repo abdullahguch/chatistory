@@ -15,6 +15,7 @@ pub mod claude_code;
 pub mod codex;
 pub mod common;
 pub mod continue_dev;
+pub mod cursor;
 pub mod jan;
 pub mod lm_studio;
 pub mod open_webui;
@@ -23,6 +24,9 @@ mod paths;
 pub mod vscode_agents;
 
 pub use paths::WatcherRoots;
+
+/// Callback invoked whenever a watcher ingests new or updated messages.
+pub type VaultChangedCallback = Arc<dyn Fn() + Send + Sync>;
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -41,6 +45,7 @@ use crate::util::now_millis;
 use crate::vault::{Vault, VaultHandle};
 
 const DEBOUNCE: Duration = Duration::from_millis(350);
+const MAX_DEBOUNCE: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_millis(120);
 const ROOT_RETRY: Duration = Duration::from_millis(1500);
 const MAX_BATCH: usize = 64;
@@ -95,10 +100,11 @@ enum AdapterKind {
     Jan,
     OpenWebUi,
     Anythingllm,
+    Cursor,
 }
 
 impl AdapterKind {
-    const ALL: [AdapterKind; 9] = [
+    const ALL: [AdapterKind; 10] = [
         AdapterKind::OpenCode,
         AdapterKind::ClaudeCode,
         AdapterKind::Codex,
@@ -108,6 +114,7 @@ impl AdapterKind {
         AdapterKind::Jan,
         AdapterKind::OpenWebUi,
         AdapterKind::Anythingllm,
+        AdapterKind::Cursor,
     ];
 
     fn name(self) -> &'static str {
@@ -121,6 +128,7 @@ impl AdapterKind {
             Self::Jan => "jan",
             Self::OpenWebUi => "open_webui",
             Self::Anythingllm => "anythingllm",
+            Self::Cursor => "cursor",
         }
     }
 
@@ -135,6 +143,7 @@ impl AdapterKind {
             Self::Jan => roots.jan.iter().cloned().collect(),
             Self::OpenWebUi => roots.open_webui.iter().cloned().collect(),
             Self::Anythingllm => roots.anythingllm.iter().cloned().collect(),
+            Self::Cursor => roots.cursor.iter().cloned().collect(),
         }
     }
 
@@ -149,6 +158,7 @@ impl AdapterKind {
             Self::Jan => jan::is_relevant(root, path),
             Self::OpenWebUi => open_webui::is_relevant(root, path),
             Self::Anythingllm => anythingllm::is_relevant(root, path),
+            Self::Cursor => cursor::is_relevant(root, path),
         }
     }
 
@@ -163,6 +173,7 @@ impl AdapterKind {
             Self::Jan => jan::scan_root(vault, root),
             Self::OpenWebUi => open_webui::scan_root(vault, root),
             Self::Anythingllm => anythingllm::scan_root(vault, root),
+            Self::Cursor => cursor::scan_root(vault, root),
         }
     }
 
@@ -177,6 +188,7 @@ impl AdapterKind {
             Self::Jan => jan::ingest_file(vault, path),
             Self::OpenWebUi => open_webui::ingest_file(vault, path),
             Self::Anythingllm => anythingllm::ingest_file(vault, path),
+            Self::Cursor => cursor::ingest_file(vault, path),
         }
     }
 }
@@ -196,9 +208,25 @@ impl WatcherManager {
     /// Start one worker per adapter. Missing directories are not fatal: the
     /// worker reports `running: false` and attaches once the directory appears.
     pub fn start(vault: VaultHandle, roots: WatcherRoots) -> Self {
+        Self::start_with_notifier(vault, roots, None)
+    }
+
+    /// Start watchers with an optional callback invoked after ingestion changes.
+    pub fn start_with_notifier(
+        vault: VaultHandle,
+        roots: WatcherRoots,
+        on_vault_changed: Option<VaultChangedCallback>,
+    ) -> Self {
         let workers = AdapterKind::ALL
             .into_iter()
-            .map(|kind| spawn_worker(kind, kind.roots(&roots), vault.clone()))
+            .map(|kind| {
+                spawn_worker(
+                    kind,
+                    kind.roots(&roots),
+                    vault.clone(),
+                    on_vault_changed.clone(),
+                )
+            })
             .collect();
 
         Self { workers }
@@ -257,7 +285,12 @@ fn poisoned_status(status: &Arc<Mutex<WatcherStatus>>) -> WatcherStatus {
     }
 }
 
-fn spawn_worker(kind: AdapterKind, roots: Vec<PathBuf>, vault: VaultHandle) -> Worker {
+fn spawn_worker(
+    kind: AdapterKind,
+    roots: Vec<PathBuf>,
+    vault: VaultHandle,
+    on_vault_changed: Option<VaultChangedCallback>,
+) -> Worker {
     // Resolve symlinks and macOS `/var` -> `/private/var` prefixes up front so
     // event paths delivered by notify compare equal to the watched roots.
     let roots: Vec<PathBuf> = roots
@@ -308,7 +341,14 @@ fn spawn_worker(kind: AdapterKind, roots: Vec<PathBuf>, vault: VaultHandle) -> W
     let handle = thread::Builder::new()
         .name(format!("chatistory-watch-{}", kind.name()))
         .spawn(move || {
-            run_worker(kind, roots, vault, thread_status, thread_shutdown);
+            run_worker(
+                kind,
+                roots,
+                vault,
+                thread_status,
+                thread_shutdown,
+                on_vault_changed,
+            );
         })
         .ok();
 
@@ -321,26 +361,35 @@ fn spawn_worker(kind: AdapterKind, roots: Vec<PathBuf>, vault: VaultHandle) -> W
 
 fn run_worker(
     kind: AdapterKind,
-    roots: Vec<PathBuf>,
+    mut roots: Vec<PathBuf>,
     vault: VaultHandle,
     status: Arc<Mutex<WatcherStatus>>,
     shutdown: Arc<AtomicBool>,
+    on_vault_changed: Option<VaultChangedCallback>,
 ) {
     let (sender, receiver) = mpsc::channel::<PathBuf>();
     let mut watchers: Vec<(PathBuf, RecommendedWatcher)> = Vec::new();
     let mut scanned: HashSet<PathBuf> = HashSet::new();
     let mut pending: HashSet<PathBuf> = HashSet::new();
     let mut last_event: Option<Instant> = None;
+    let mut first_pending_at: Option<Instant> = None;
     let mut waiting: Option<String> = None;
     let mut waiting_initialized = false;
 
     while !shutdown.load(Ordering::Relaxed) {
         // Attach watchers for every root that exists and is not attached yet.
-        for root in roots.iter() {
-            if watchers.iter().any(|(path, _)| path == root) {
+        // Re-canonicalize late-created roots so macOS `/var` -> `/private/var`
+        // symlinks match event paths emitted by `notify`.
+        for root in roots.iter_mut() {
+            if !root.is_dir() {
                 continue;
             }
-            if !root.is_dir() {
+            if let Ok(canonical) = std::fs::canonicalize(&*root) {
+                if canonical != *root && !watchers.iter().any(|(path, _)| path == &*root) {
+                    *root = canonical;
+                }
+            }
+            if watchers.iter().any(|(path, _)| path == &*root) {
                 continue;
             }
             match attach_watcher(root, sender.clone()) {
@@ -362,6 +411,7 @@ fn run_worker(
             if watchers.is_empty() {
                 pending.clear();
                 last_event = None;
+                first_pending_at = None;
             }
         }
 
@@ -373,10 +423,6 @@ fn run_worker(
         } else {
             None
         };
-        // Compare against the last published state, not the initial `None`
-        // sentinel: a worker whose roots exist attaches on its first tick, so
-        // `current_waiting` is already `None` and a plain equality check would
-        // leave `running` false forever.
         if !waiting_initialized || current_waiting != waiting {
             let message = current_waiting.clone();
             update_status(&status, |state| {
@@ -397,7 +443,7 @@ fn run_worker(
                 continue;
             }
             if scanned.insert(root.clone()) {
-                perform_initial_scan(kind, root, &vault, &status);
+                perform_initial_scan(kind, root, &vault, &status, on_vault_changed.as_ref());
             }
         }
 
@@ -410,19 +456,49 @@ fn run_worker(
 
         match receiver.recv_timeout(TICK) {
             Ok(path) => {
+                let now = Instant::now();
                 if roots.iter().any(|root| kind.is_relevant(root, &path)) {
                     pending.insert(path);
-                    last_event = Some(Instant::now());
+                    last_event = Some(now);
+                    if first_pending_at.is_none() {
+                        first_pending_at = Some(now);
+                    }
+                }
+                // Drain all immediately queued events before checking debounce.
+                while let Ok(more) = receiver.try_recv() {
+                    if roots.iter().any(|root| kind.is_relevant(root, &more)) {
+                        pending.insert(more);
+                        last_event = Some(now);
+                        if first_pending_at.is_none() {
+                            first_pending_at = Some(now);
+                        }
+                    }
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
 
-        let debounce_elapsed = last_event.is_some_and(|instant| instant.elapsed() >= DEBOUNCE);
+        let debounce_elapsed = last_event.is_some_and(|instant| instant.elapsed() >= DEBOUNCE)
+            || first_pending_at.is_some_and(|instant| instant.elapsed() >= MAX_DEBOUNCE);
         if !pending.is_empty() && debounce_elapsed {
-            process_pending(kind, &roots, &vault, &status, &mut pending);
-            last_event = None;
+            process_pending(
+                kind,
+                &roots,
+                &vault,
+                &status,
+                &mut pending,
+                on_vault_changed.as_ref(),
+            );
+            if pending.is_empty() {
+                last_event = None;
+                first_pending_at = None;
+            } else {
+                // Overflow remains queued; re-arm timers so it drains next cycle.
+                let now = Instant::now();
+                last_event = Some(now);
+                first_pending_at = Some(now);
+            }
         }
     }
 
@@ -439,7 +515,7 @@ fn attach_watcher(
         let Ok(event) = event else {
             return;
         };
-        if matches!(event.kind, EventKind::Access(_)) {
+        if matches!(event.kind, EventKind::Access(_) | EventKind::Remove(_)) {
             return;
         }
         for path in event.paths {
@@ -471,11 +547,13 @@ fn perform_initial_scan(
     root: &Path,
     vault: &VaultHandle,
     status: &Arc<Mutex<WatcherStatus>>,
+    on_vault_changed: Option<&VaultChangedCallback>,
 ) {
     let outcome = vault.with_vault(|vault| Ok(kind.scan_root(vault, root)));
     match outcome {
         Ok(scan) => {
             let last_error = scan.errors.last().cloned();
+            let changed = scan.conversations > 0 || scan.messages > 0;
             update_status(status, |state| {
                 state.files_processed += scan.conversations;
                 state.conversations_ingested += scan.conversations;
@@ -487,6 +565,11 @@ fn perform_initial_scan(
                     state.last_error = Some(truncate_error(&error));
                 }
             });
+            if changed {
+                if let Some(callback) = on_vault_changed {
+                    callback();
+                }
+            }
         }
         Err(error) => update_status(status, |state| {
             state.last_error = Some(truncate_error(&error.to_string()));
@@ -500,6 +583,7 @@ fn process_pending(
     vault: &VaultHandle,
     status: &Arc<Mutex<WatcherStatus>>,
     pending: &mut HashSet<PathBuf>,
+    on_vault_changed: Option<&VaultChangedCallback>,
 ) {
     let mut paths: Vec<PathBuf> = pending.drain().collect();
     paths.sort();
@@ -511,29 +595,31 @@ fn process_pending(
     let mut last_error: Option<String> = None;
     let mut overflow: VecDeque<PathBuf> = VecDeque::new();
 
-    let _ = vault.with_vault(|vault| {
-        for (index, path) in paths.iter().enumerate() {
-            if index >= MAX_BATCH {
-                overflow.push_back(path.clone());
-                continue;
+    for (index, path) in paths.iter().enumerate() {
+        if index >= MAX_BATCH {
+            overflow.push_back(path.clone());
+            continue;
+        }
+        let Some(root) = roots.iter().find(|root| path.starts_with(root)) else {
+            continue;
+        };
+        // Acquire the vault lock per file so UI reads and HTTP ingests can
+        // interleave cleanly between files instead of stalling across a batch.
+        match vault.with_vault(|vault| kind.ingest_path(vault, root, path)) {
+            Ok((conversation_count, message_count)) => {
+                files += 1;
+                conversations += conversation_count;
+                messages += message_count;
             }
-            let Some(root) = roots.iter().find(|root| path.starts_with(root)) else {
-                continue;
-            };
-            match kind.ingest_path(vault, root, path) {
-                Ok((conversation_count, message_count)) => {
-                    files += 1;
-                    conversations += conversation_count;
-                    messages += message_count;
-                }
-                Err(error) => {
-                    files += 1;
-                    last_error = Some(truncate_error(&format!("{}: {error}", path.display())));
-                }
+            Err(crate::error::ChatistoryError::NotFound(_)) => {
+                // Transient temp files or deleted sessions should not pollute last_error.
+            }
+            Err(error) => {
+                files += 1;
+                last_error = Some(truncate_error(&format!("{}: {error}", path.display())));
             }
         }
-        Ok(())
-    });
+    }
 
     if files > 0 || last_error.is_some() {
         update_status(status, |state| {
@@ -547,6 +633,12 @@ fn process_pending(
                 state.last_error = None;
             }
         });
+    }
+
+    if conversations > 0 || messages > 0 {
+        if let Some(callback) = on_vault_changed {
+            callback();
+        }
     }
 
     // Leave overflow for the next debounce cycle rather than blocking the
@@ -586,7 +678,8 @@ mod tests {
         assert_eq!(AdapterKind::Jan.name(), "jan");
         assert_eq!(AdapterKind::OpenWebUi.name(), "open_webui");
         assert_eq!(AdapterKind::Anythingllm.name(), "anythingllm");
-        assert_eq!(AdapterKind::ALL.len(), 9);
+        assert_eq!(AdapterKind::Cursor.name(), "cursor");
+        assert_eq!(AdapterKind::ALL.len(), 10);
     }
 
     #[test]

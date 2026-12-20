@@ -11,15 +11,21 @@ pub fn html_to_markdown(input: &str) -> String {
     let mut output = String::with_capacity(input.len());
     let mut rest = input;
     let mut in_pre = false;
+    let mut pre_has_code = false;
+    let mut skip_tag: Option<&'static str> = None;
     let mut pending_link: Option<Option<String>> = None;
     let mut list_item_open = false;
 
     while let Some(start) = rest.find('<') {
         let (before, after) = rest.split_at(start);
-        output.push_str(&decode_entities(before));
+        if skip_tag.is_none() {
+            output.push_str(&decode_entities(before));
+        }
 
         let Some(end) = after.find('>') else {
-            output.push_str(&decode_entities(after));
+            if skip_tag.is_none() {
+                output.push_str(&decode_entities(after));
+            }
             rest = "";
             break;
         };
@@ -39,11 +45,50 @@ pub fn html_to_markdown(input: &str) -> String {
         let name = body[..name_end].to_ascii_lowercase();
         let attributes = &body[name_end..];
 
+        if let Some(active) = skip_tag {
+            if closing && name == active {
+                skip_tag = None;
+            }
+            continue;
+        }
+
         match name.as_str() {
+            "script" => {
+                if !closing && !tag.ends_with('/') {
+                    skip_tag = Some("script");
+                }
+            }
+            "style" => {
+                if !closing && !tag.ends_with('/') {
+                    skip_tag = Some("style");
+                }
+            }
+            "img" => {
+                if !closing {
+                    let alt = attribute(attributes, "alt").unwrap_or_default();
+                    if let Some(src) = attribute(attributes, "src") {
+                        output.push_str(&format!("![{alt}]({})", src.trim()));
+                    } else if !alt.is_empty() {
+                        output.push_str(&alt);
+                    }
+                }
+            }
+            "td" | "th" => {
+                if closing {
+                    output.push_str(" | ");
+                }
+            }
             "br" => output.push('\n'),
             "p" | "div" | "section" | "article" | "tr" => {
                 if closing {
-                    output.push_str("\n\n");
+                    if name == "tr" {
+                        if output.ends_with(" | ") {
+                            output.truncate(output.len() - 3);
+                        }
+                        output.push('\n');
+                    } else {
+                        output.push_str("\n\n");
+                    }
                 }
             }
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
@@ -90,13 +135,30 @@ pub fn html_to_markdown(input: &str) -> String {
                 }
             }
             "pre" => {
-                in_pre = !closing;
                 if closing {
-                    output.push('\n');
+                    if !pre_has_code {
+                        output.push_str("\n```\n\n");
+                    } else {
+                        output.push('\n');
+                    }
+                    in_pre = false;
+                    pre_has_code = false;
+                } else {
+                    in_pre = true;
+                    pre_has_code = false;
+                    if !rest.trim_start().to_ascii_lowercase().starts_with("<code") {
+                        if !output.is_empty() && !output.ends_with("\n\n") {
+                            output.push_str("\n\n");
+                        }
+                        output.push_str("```\n");
+                    } else {
+                        pre_has_code = true;
+                    }
                 }
             }
             "code" => {
                 if in_pre {
+                    pre_has_code = true;
                     if closing {
                         output.push_str("\n```\n\n");
                     } else {

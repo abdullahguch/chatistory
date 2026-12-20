@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { DatabaseZap, X } from "lucide-react";
 import { Sidebar, type UtilityPanel } from "../components/layout/Sidebar";
 import { VaultPanel } from "../components/vault/VaultPanel";
@@ -48,7 +49,7 @@ export function VaultPage() {
   const [highlightMessageId, setHighlightMessageId] = useState<string | null>(null);
   const lastWatcherSignature = useRef("");
 
-  const refreshWatchers = useCallback(() => {
+  const refreshWatchers = useCallback((silent = false) => {
     if (!isTauriRuntime()) {
       setWatchers({
         watchers: [],
@@ -57,7 +58,7 @@ export function VaultPage() {
       return;
     }
 
-    setWatchersLoading(true);
+    if (!silent) setWatchersLoading(true);
     api
       .watcherStatus()
       .then(setWatchers)
@@ -67,7 +68,9 @@ export function VaultPage() {
           error: cause instanceof Error ? cause.message : String(cause),
         });
       })
-      .finally(() => setWatchersLoading(false));
+      .finally(() => {
+        if (!silent) setWatchersLoading(false);
+      });
   }, []);
 
   const refreshBridge = useCallback(() => {
@@ -100,14 +103,39 @@ export function VaultPage() {
 
   useEffect(() => {
     refreshBridge();
-    refreshWatchers();
+    refreshWatchers(false);
   }, [refreshBridge, refreshWatchers, refreshToken]);
 
   useEffect(() => {
     if (!vault || !isTauriRuntime()) return;
-    const timer = window.setInterval(refreshWatchers, 4000);
+    const timer = window.setInterval(() => refreshWatchers(true), 4000);
     return () => window.clearInterval(timer);
   }, [vault, refreshWatchers]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let debounceTimer: number | null = null;
+    let unlisten: (() => void) | null = null;
+    let cancelled = false;
+
+    void listen("chatistory:vault-updated", () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        setRefreshToken((value) => value + 1);
+        void refreshVault();
+      }, 400);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlisten = fn;
+    });
+
+    return () => {
+      cancelled = true;
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      unlisten?.();
+    };
+  }, [refreshVault]);
 
   useEffect(() => {
     setSelectedConversationId(null);
@@ -227,7 +255,7 @@ export function VaultPage() {
               vaultOpen={vault !== null}
               watchers={watchers}
               watchersLoading={watchersLoading}
-              onRefreshWatchers={refreshWatchers}
+              onRefreshWatchers={() => refreshWatchers(false)}
               onImported={afterImport}
             />
           ) : null}
@@ -310,7 +338,6 @@ export function VaultPage() {
                   <code className="text-slate-300">.aivault</code> export/merge.
                 </p>
               </div>
-              <span className="vault-chip">Phase 5</span>
             </header>
 
             <VaultPanel
@@ -336,7 +363,7 @@ export function VaultPage() {
               vaultOpen={false}
               watchers={watchers}
               watchersLoading={watchersLoading}
-              onRefreshWatchers={refreshWatchers}
+              onRefreshWatchers={() => refreshWatchers(false)}
               onImported={afterImport}
             />
           </div>

@@ -1,21 +1,19 @@
-//! Cursor importer.
+//! Cursor importer & shared parser.
 //!
-//! Cursor keeps its Composer/chat history in the global-state SQLite database
-//! (`<User>/globalStorage/state.vscdb`). Two generations exist:
+//! Cursor keeps its Composer/chat history in `state.vscdb` under
+//! `<User>/globalStorage/state.vscdb` (0.45+) and legacy
+//! `<User>/workspaceStorage/<hash>/state.vscdb`.
 //!
 //! - **0.45+** — `cursorDiskKV`: `composerData:<composerId>` rows describe the
-//!   conversation and `bubbleId:<composerId>:<bubbleId>` rows hold individual
-//!   messages (`type` `1` = user, `2` = assistant, `text`, `createdAt`).
+//!   conversation (with `fullConversationHeadersOnly` giving authoritative
+//!   bubble ordering) and `bubbleId:<composerId>:<bubbleId>` rows hold messages
+//!   (`type`: `1` = user, `2` = assistant, `text`, `richText`, `thinking` string
+//!   or `{ text }`, `toolFormerData`, `codeBlocks`, `createdAt` int or ISO string).
 //! - **Older** — `ItemTable` key
 //!   `workbench.panel.aichat.view.aichat.chatdata` with
-//!   `{ tabs: [{ id, chatTitle, bubbles: [{ type, text, timingInfo }] }] }`.
-//!
-//! The database is opened through [`ReadOnlyDb`] so a running Cursor instance
-//! never blocks on the WAL; when needed the file (and its sidecars) is copied
-//! to a temporary snapshot first. Cursor exposes no export flow, so this is
-//! import-only.
+//!   `{ tabs: [{ id, chatTitle, bubbles: [...] }] }`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -24,7 +22,9 @@ use serde_json::{Map, Value};
 use walkdir::WalkDir;
 
 use crate::error::{ChatistoryError, Result};
-use crate::ingest::{IngestConversationPayload, IngestMessage, MessageRole, Platform, SourceType};
+use crate::ingest::{
+    IngestConversationPayload, IngestMessage, MessageRole, Platform, PreparedAsset, SourceType,
+};
 use crate::util::{now_millis, truncate_title};
 use crate::vault::Vault;
 use crate::watchers::common::{first_user_title, table_exists, time_millis, ReadOnlyDb};
@@ -35,75 +35,109 @@ const MAX_SCAN_DEPTH: usize = 6;
 const CURSOR_CHATDATA_KEY: &str = "workbench.panel.aichat.view.aichat.chatdata";
 
 pub fn import(path: &Path, vault: &Vault) -> Result<ImportReport> {
-    let database_path = find_database(path)?;
+    let databases = find_databases(path)?;
     let mut report = ImportReport::new(Platform::Cursor, path);
-    let database = ReadOnlyDb::open(&database_path)?;
-    let modified = fs::metadata(&database_path)
-        .ok()
-        .and_then(|metadata| metadata.modified().ok())
-        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|duration| duration.as_millis() as i64)
-        .unwrap_or_else(now_millis);
+    let mut seen_ids = HashSet::new();
 
-    let mut conversations = read_disk_kv(&database, modified)?;
-    if conversations.is_empty() {
-        conversations = read_item_table(&database, modified)?;
-    }
+    for database_path in databases {
+        let conversations = match read_cursor_db(&database_path, SourceType::BulkImport) {
+            Ok(items) => items,
+            Err(error) => {
+                report.record_error(format!("{}: {error}", database_path.display()));
+                continue;
+            }
+        };
 
-    for (payload, prepared) in conversations {
-        report.conversations_seen += 1;
-        if let Err(error) = ingest_payload(vault, &payload, &prepared, &mut report) {
-            report.skipped += 1;
-            report.record_error(format!("{}: {error}", payload.external_id));
+        for (payload, prepared) in conversations {
+            if !seen_ids.insert(payload.external_id.clone()) {
+                continue;
+            }
+            report.conversations_seen += 1;
+            if let Err(error) = ingest_payload(vault, &payload, &prepared, &mut report) {
+                report.skipped += 1;
+                report.record_error(format!("{}: {error}", payload.external_id));
+            }
         }
     }
 
     if report.conversations_seen == 0 && report.errors.is_empty() {
         return Err(ChatistoryError::NotFound(format!(
             "no Cursor chat history inside {}",
-            database_path.display()
+            path.display()
         )));
     }
 
     Ok(report)
 }
 
-fn find_database(path: &Path) -> Result<PathBuf> {
+/// Read all Cursor conversations inside a single `state.vscdb` file.
+pub(crate) fn read_cursor_db(
+    database_path: &Path,
+    source_type: SourceType,
+) -> Result<Vec<(IngestConversationPayload, Vec<PreparedAsset>)>> {
+    let database = ReadOnlyDb::open(database_path)?;
+    let modified = fs::metadata(database_path)
+        .ok()
+        .and_then(|metadata| metadata.modified().ok())
+        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or_else(now_millis);
+
+    let mut conversations = read_disk_kv(&database, modified, source_type)?;
+    if conversations.is_empty() {
+        conversations = read_item_table(&database, modified, source_type)?;
+    }
+    Ok(conversations)
+}
+
+fn find_databases(path: &Path) -> Result<Vec<PathBuf>> {
     if !path.exists() {
         return Err(ChatistoryError::NotFound(path.display().to_string()));
     }
     if path.is_file() {
-        return Ok(path.to_path_buf());
+        return Ok(vec![path.to_path_buf()]);
     }
 
+    let mut found = Vec::new();
     let direct = path.join("User").join("globalStorage").join("state.vscdb");
     if direct.is_file() {
-        return Ok(direct);
+        found.push(direct);
     }
     let local = path.join("globalStorage").join("state.vscdb");
-    if local.is_file() {
-        return Ok(local);
+    if local.is_file() && !found.contains(&local) {
+        found.push(local);
     }
 
-    let mut candidates: Vec<PathBuf> = WalkDir::new(path)
+    // Also include legacy per-workspace `workspaceStorage/<hash>/state.vscdb`.
+    for entry in WalkDir::new(path)
         .min_depth(1)
         .max_depth(MAX_SCAN_DEPTH)
         .into_iter()
         .flatten()
-        .filter(|entry| entry.file_type().is_file())
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| name.eq_ignore_ascii_case("state.vscdb"))
-        })
-        .map(|entry| entry.path().to_path_buf())
-        .collect();
-    candidates.sort();
-    candidates
-        .into_iter()
-        .next()
-        .ok_or_else(|| ChatistoryError::NotFound(format!("state.vscdb inside {}", path.display())))
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case("state.vscdb"))
+        {
+            let candidate = entry.path().to_path_buf();
+            if !found.contains(&candidate) {
+                found.push(candidate);
+            }
+        }
+    }
+
+    if found.is_empty() {
+        return Err(ChatistoryError::NotFound(format!(
+            "state.vscdb inside {}",
+            path.display()
+        )));
+    }
+    found.sort();
+    Ok(found)
 }
 
 /// Decode a `cursorDiskKV`/`ItemTable` value, which may be TEXT or BLOB JSON.
@@ -118,7 +152,8 @@ fn sql_json(value: SqlValue) -> Option<Value> {
 fn read_disk_kv(
     database: &ReadOnlyDb,
     modified: i64,
-) -> Result<Vec<(IngestConversationPayload, Vec<crate::ingest::PreparedAsset>)>> {
+    source_type: SourceType,
+) -> Result<Vec<(IngestConversationPayload, Vec<PreparedAsset>)>> {
     if !table_exists(&database.conn, "cursorDiskKV") {
         return Ok(Vec::new());
     }
@@ -159,7 +194,8 @@ fn read_disk_kv(
         return Ok(Vec::new());
     }
 
-    let mut bubbles: BTreeMap<String, Vec<Map<String, Value>>> = BTreeMap::new();
+    let mut bubbles_by_composer: BTreeMap<String, HashMap<String, Map<String, Value>>> =
+        BTreeMap::new();
     {
         let mut statement = database
             .conn
@@ -174,21 +210,35 @@ fn read_disk_kv(
             .map_err(sql_error)?;
         for row in rows.flatten() {
             let (key, value) = row;
-            let Some(Value::Object(object)) = sql_json(value) else {
+            let Some(Value::Object(mut object)) = sql_json(value) else {
                 continue;
             };
-            let composer_id = key
-                .strip_prefix("bubbleId:")
-                .and_then(|rest| rest.split_once(':'))
-                .map(|(composer_id, _)| composer_id.to_string())
+            let mut rest_parts = key.strip_prefix("bubbleId:").and_then(|r| r.split_once(':'));
+            let composer_id = rest_parts
+                .map(|(cid, _)| cid.to_string())
                 .or_else(|| {
                     object
                         .get("composerId")
                         .and_then(Value::as_str)
                         .map(str::to_string)
                 });
-            if let Some(composer_id) = composer_id {
-                bubbles.entry(composer_id).or_default().push(object);
+            let bubble_id = rest_parts
+                .take()
+                .map(|(_, bid)| bid.to_string())
+                .or_else(|| {
+                    object
+                        .get("bubbleId")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                });
+            if let (Some(composer_id), Some(bubble_id)) = (composer_id, bubble_id) {
+                object
+                    .entry("bubbleId".to_string())
+                    .or_insert_with(|| Value::String(bubble_id.clone()));
+                bubbles_by_composer
+                    .entry(composer_id)
+                    .or_default()
+                    .insert(bubble_id, object);
             }
         }
     }
@@ -196,33 +246,71 @@ fn read_disk_kv(
     let mut conversations = Vec::new();
     for (composer_id, composer) in composers {
         let mut raw_messages: Vec<Map<String, Value>> = Vec::new();
-        if let Some(conversation) = composer.get("conversation").and_then(Value::as_array) {
-            for entry in conversation {
-                if let Some(entry) = entry.as_object() {
-                    raw_messages.push(entry.clone());
+        let composer_bubbles = bubbles_by_composer.remove(&composer_id).unwrap_or_default();
+
+        // Cursor 0.45+ stores authoritative order in `fullConversationHeadersOnly`.
+        if let Some(headers) = composer
+            .get("fullConversationHeadersOnly")
+            .and_then(Value::as_array)
+        {
+            for header in headers {
+                let Some(bid) = header.get("bubbleId").and_then(Value::as_str) else {
+                    continue;
+                };
+                if let Some(bubble) = composer_bubbles.get(bid) {
+                    raw_messages.push(bubble.clone());
                 }
             }
         }
+
+        // Legacy/embedded `conversation[]` array — only use if it has real text.
         if raw_messages.is_empty() {
-            if let Some(entries) = bubbles.remove(&composer_id) {
-                raw_messages = entries;
+            if let Some(conversation) = composer.get("conversation").and_then(Value::as_array) {
+                let embedded: Vec<Map<String, Value>> = conversation
+                    .iter()
+                    .filter_map(Value::as_object)
+                    .cloned()
+                    .collect();
+                let has_content = embedded.iter().any(|m| {
+                    m.get("text")
+                        .and_then(Value::as_str)
+                        .is_some_and(|t| !t.trim().is_empty())
+                        || m.get("rawText")
+                            .and_then(Value::as_str)
+                            .is_some_and(|t| !t.trim().is_empty())
+                        || m.get("richText").is_some()
+                        || m.get("toolFormerData").is_some()
+                });
+                if has_content {
+                    raw_messages = embedded;
+                }
             }
         }
-        // Bubbles are keyed by `<composerId>:<bubbleId>`; SQLite sorts keys
-        // lexicographically, so order by creation time when available.
-        raw_messages.sort_by_key(|message| {
-            message
-                .get("createdAt")
-                .or_else(|| {
-                    message
-                        .get("timingInfo")
-                        .and_then(|info| info.get("clientStartTime"))
-                })
-                .and_then(Value::as_i64)
-                .unwrap_or(0)
-        });
 
-        if let Some(payload) = build_payload(&composer_id, composer, &raw_messages, modified) {
+        // Fallback: all `bubbleId:<composerId>:*` rows sorted by normalized timestamp.
+        if raw_messages.is_empty() && !composer_bubbles.is_empty() {
+            let mut entries: Vec<Map<String, Value>> = composer_bubbles.into_values().collect();
+            entries.sort_by(|left, right| {
+                let lt = message_timestamp(left).unwrap_or(0);
+                let rt = message_timestamp(right).unwrap_or(0);
+                lt.cmp(&rt).then_with(|| {
+                    let li = left
+                        .get("bubbleId")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let ri = right
+                        .get("bubbleId")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    li.cmp(ri)
+                })
+            });
+            raw_messages = entries;
+        }
+
+        if let Some(payload) =
+            build_payload(&composer_id, composer, &raw_messages, modified, source_type)
+        {
             conversations.push((payload, Vec::new()));
         }
     }
@@ -233,7 +321,8 @@ fn read_disk_kv(
 fn read_item_table(
     database: &ReadOnlyDb,
     modified: i64,
-) -> Result<Vec<(IngestConversationPayload, Vec<crate::ingest::PreparedAsset>)>> {
+    source_type: SourceType,
+) -> Result<Vec<(IngestConversationPayload, Vec<PreparedAsset>)>> {
     if !table_exists(&database.conn, "ItemTable") {
         return Ok(Vec::new());
     }
@@ -277,11 +366,161 @@ fn read_item_table(
                     .collect()
             })
             .unwrap_or_default();
-        if let Some(payload) = build_payload(&tab_id, tab.clone(), &raw_messages, modified) {
+        if let Some(payload) =
+            build_payload(&tab_id, tab.clone(), &raw_messages, modified, source_type)
+        {
             conversations.push((payload, Vec::new()));
         }
     }
     Ok(conversations)
+}
+
+fn message_timestamp(message: &Map<String, Value>) -> Option<i64> {
+    message
+        .get("createdAt")
+        .or_else(|| {
+            message
+                .get("timingInfo")
+                .and_then(|info| info.get("clientStartTime"))
+        })
+        .and_then(time_millis)
+}
+
+fn extract_thinking(message: &Map<String, Value>) -> Option<String> {
+    let raw = message.get("thinking")?;
+    let text = match raw {
+        Value::String(text) => text.trim().to_string(),
+        Value::Object(obj) => obj
+            .get("text")
+            .or_else(|| obj.get("thinking"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string(),
+        _ => String::new(),
+    };
+    (!text.is_empty()).then_some(text)
+}
+
+fn extract_lexical_text(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Object(obj) => {
+            if let Some(text) = obj.get("text").and_then(Value::as_str) {
+                if !text.is_empty() {
+                    out.push(text.to_string());
+                }
+            }
+            if let Some(Value::Array(children)) = obj.get("children") {
+                for child in children {
+                    extract_lexical_text(child, out);
+                }
+                if matches!(
+                    obj.get("type").and_then(Value::as_str),
+                    Some("paragraph" | "heading" | "listitem")
+                ) {
+                    out.push("\n".to_string());
+                }
+            }
+            if let Some(root) = obj.get("root") {
+                extract_lexical_text(root, out);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                extract_lexical_text(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_message_markdown(message: &Map<String, Value>) -> String {
+    let mut parts = Vec::new();
+
+    let mut base_text = message
+        .get("text")
+        .or_else(|| message.get("rawText"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+
+    if base_text.is_empty() {
+        if let Some(rich) = message.get("richText") {
+            let parsed = match rich {
+                Value::String(s) => serde_json::from_str::<Value>(s).ok(),
+                other => Some(other.clone()),
+            };
+            if let Some(tree) = parsed {
+                let mut chunks = Vec::new();
+                extract_lexical_text(&tree, &mut chunks);
+                base_text = chunks.join("").trim().to_string();
+            }
+        }
+    }
+
+    if !base_text.is_empty() {
+        parts.push(base_text);
+    }
+
+    if let Some(tool) = message.get("toolFormerData").and_then(Value::as_object) {
+        let name = tool
+            .get("name")
+            .or_else(|| tool.get("tool"))
+            .and_then(Value::as_str)
+            .unwrap_or("tool");
+        let params = tool
+            .get("params")
+            .or_else(|| tool.get("rawArgs"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let result = tool
+            .get("result")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let mut block = format!("**Tool: `{name}`**");
+        if !params.is_empty() {
+            block.push_str(&format!("\n\n```json\n{params}\n```"));
+        }
+        if !result.is_empty() {
+            let clipped = if result.chars().count() > 8000 {
+                let head: String = result.chars().take(8000).collect();
+                format!("{head}\n…(truncated)")
+            } else {
+                result.to_string()
+            };
+            block.push_str(&format!("\n\n**Result**\n\n```\n{clipped}\n```"));
+        }
+        parts.push(block);
+    }
+
+    if let Some(blocks) = message.get("codeBlocks").and_then(Value::as_array) {
+        for block in blocks {
+            let Some(block) = block.as_object() else {
+                continue;
+            };
+            let code = block
+                .get("code")
+                .or_else(|| block.get("content"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if code.trim().is_empty() {
+                continue;
+            }
+            let lang = block
+                .get("lang")
+                .or_else(|| block.get("languageId"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !parts.iter().any(|p| p.contains(code.trim())) {
+                parts.push(format!("```{lang}\n{code}\n```"));
+            }
+        }
+    }
+
+    parts.join("\n\n").trim().to_string()
 }
 
 fn build_payload(
@@ -289,6 +528,7 @@ fn build_payload(
     metadata: Map<String, Value>,
     raw_messages: &[Map<String, Value>],
     modified: i64,
+    source_type: SourceType,
 ) -> Option<IngestConversationPayload> {
     if raw_messages.is_empty() {
         return None;
@@ -310,16 +550,8 @@ fn build_payload(
     let mut messages: Vec<IngestMessage> = Vec::new();
     let mut previous: Option<String> = None;
     for (index, message) in raw_messages.iter().enumerate() {
-        let text = message
-            .get("text")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or_default();
-        let thinking = message
-            .get("thinking")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
+        let text = extract_message_markdown(message);
+        let thinking = extract_thinking(message);
         if text.is_empty() && thinking.is_none() {
             continue;
         }
@@ -336,22 +568,14 @@ fn build_payload(
         {
             continue;
         }
-        let created = message
-            .get("createdAt")
-            .or_else(|| {
-                message
-                    .get("timingInfo")
-                    .and_then(|info| info.get("clientStartTime"))
-            })
-            .and_then(time_millis)
-            .unwrap_or(modified);
+        let created = message_timestamp(message).unwrap_or(modified);
 
         messages.push(IngestMessage {
             external_message_id: id.clone(),
             external_parent_id: previous.clone(),
             role: cursor_role(message.get("type")),
-            content_markdown: text.to_string(),
-            thinking_markdown: thinking.map(str::to_string),
+            content_markdown: text,
+            thinking_markdown: thinking,
             model_slug: None,
             created_at: created,
             assets: Vec::new(),
@@ -396,13 +620,19 @@ fn build_payload(
         .unwrap_or_else(|| first_user_title(&messages, "Cursor chat"));
 
     let mut payload_metadata = Map::new();
-    payload_metadata.insert("origin".into(), Value::from("cursor_import"));
+    payload_metadata.insert(
+        "origin".into(),
+        Value::from(match source_type {
+            SourceType::DesktopWatcher => "cursor_watcher",
+            _ => "cursor_import",
+        }),
+    );
     payload_metadata.insert("composerId".into(), Value::from(external_id));
 
     Some(IngestConversationPayload {
         schema_version: 1,
         platform: Platform::Cursor,
-        source_type: SourceType::BulkImport,
+        source_type,
         external_id: external_id.to_string(),
         title,
         model_slug: model,

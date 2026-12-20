@@ -138,6 +138,16 @@ pub fn build_payload(
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|duration| duration.as_millis() as i64)
         .unwrap_or_else(now_millis);
+    let session_base_ts = object
+        .get("dateCreated")
+        .or_else(|| object.get("createdAt"))
+        .and_then(|value| {
+            value
+                .as_i64()
+                .or_else(|| value.as_str().and_then(|s| s.parse::<i64>().ok()))
+                .or_else(|| value.as_str().and_then(crate::util::parse_rfc3339_millis))
+        })
+        .unwrap_or(modified);
 
     let mut messages = Vec::new();
     let mut prepared = Vec::new();
@@ -160,16 +170,39 @@ pub fn build_payload(
                 .and_then(Value::as_str)
                 .unwrap_or("user"),
         );
-        let tool_text = tool_calls_markdown(message.get("toolCalls"));
         let mut text = rendered.text;
-        if let Some(tool_text) = tool_text {
+        let mut thinking = rendered.thinking;
+        if thinking.is_none() {
+            if let Some(raw_reasoning) = message
+                .get("reasoning")
+                .or_else(|| message.get("thinking"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                thinking = Some(raw_reasoning.to_string());
+            }
+        }
+        if let Some(context_md) = context_items_markdown(item.get("contextItems")) {
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(&context_md);
+        }
+        if let Some(tool_text) = tool_calls_markdown(message.get("toolCalls")) {
             if !text.is_empty() {
                 text.push_str("\n\n");
             }
             text.push_str(&tool_text);
         }
+        if let Some(state_text) = tool_call_states_markdown(item.get("toolCallStates")) {
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(&state_text);
+        }
 
-        if text.trim().is_empty() && rendered.assets.is_empty() {
+        if text.trim().is_empty() && thinking.is_none() && rendered.assets.is_empty() {
             continue;
         }
 
@@ -177,7 +210,7 @@ pub fn build_payload(
         if !seen.insert(id.clone()) {
             continue;
         }
-        for (asset_index, content) in rendered.prepared.into_iter().enumerate() {
+        for (asset_index, content) in rendered.prepared {
             prepared.push(PreparedAsset {
                 message_index: messages.len(),
                 asset_index,
@@ -193,15 +226,24 @@ pub fn build_payload(
                 .filter(|value| !value.is_empty())
                 .map(str::to_string);
         }
+        let msg_ts = message
+            .get("createdAt")
+            .or_else(|| item.get("createdAt"))
+            .and_then(|value| {
+                value
+                    .as_i64()
+                    .or_else(|| value.as_str().and_then(crate::util::parse_rfc3339_millis))
+            })
+            .unwrap_or_else(|| session_base_ts + index as i64 * 1_000);
 
         messages.push(IngestMessage {
             external_message_id: id.clone(),
             external_parent_id: previous.clone(),
             role,
             content_markdown: text,
-            thinking_markdown: None,
+            thinking_markdown: thinking,
             model_slug: None,
-            created_at: modified,
+            created_at: msg_ts,
             assets: rendered.assets,
             raw_payload_json: None,
         });
@@ -276,12 +318,14 @@ fn role_from(role: &str) -> MessageRole {
 
 struct RenderedContent {
     text: String,
+    thinking: Option<String>,
     assets: Vec<IngestAssetRef>,
-    prepared: Vec<PreparedAssetContent>,
+    prepared: Vec<(usize, PreparedAssetContent)>,
 }
 
 fn render_content(content: Option<&Value>) -> RenderedContent {
     let mut parts: Vec<String> = Vec::new();
+    let mut thinking_parts: Vec<String> = Vec::new();
     let mut assets = Vec::new();
     let mut prepared = Vec::new();
 
@@ -313,13 +357,26 @@ fn render_content(content: Option<&Value>) -> RenderedContent {
                                     }
                                 }
                             }
+                            "thinking" | "reasoning" => {
+                                if let Some(text) = object
+                                    .get("thinking")
+                                    .or_else(|| object.get("reasoning"))
+                                    .or_else(|| object.get("text"))
+                                    .and_then(Value::as_str)
+                                {
+                                    if !text.trim().is_empty() {
+                                        thinking_parts.push(text.to_string());
+                                    }
+                                }
+                            }
                             "image" | "image_url" | "input_image" => {
                                 if let Some((asset, prepared_content)) =
                                     image_asset(object, assets.len())
                                 {
+                                    let idx = assets.len();
                                     assets.push(asset);
                                     if let Some(prepared_content) = prepared_content {
-                                        prepared.push(prepared_content);
+                                        prepared.push((idx, prepared_content));
                                     }
                                 }
                             }
@@ -341,6 +398,11 @@ fn render_content(content: Option<&Value>) -> RenderedContent {
 
     RenderedContent {
         text: parts.join("\n\n").trim().to_string(),
+        thinking: if thinking_parts.is_empty() {
+            None
+        } else {
+            Some(thinking_parts.join("\n\n").trim().to_string())
+        },
         assets,
         prepared,
     }
@@ -360,8 +422,15 @@ fn image_asset(
         _ => block
             .get("source")
             .and_then(Value::as_object)
-            .and_then(|source| source.get("data").and_then(Value::as_str))
-            .map(|data| format!("data:application/octet-stream;base64,{data}"))?,
+            .and_then(|source| {
+                let data = source.get("data").and_then(Value::as_str)?;
+                let media_type = source
+                    .get("media_type")
+                    .and_then(Value::as_str)
+                    .filter(|s| s.contains('/'))
+                    .unwrap_or("image/png");
+                Some(format!("data:{media_type};base64,{data}"))
+            })?,
     };
 
     if let Some(rest) = url.strip_prefix("data:") {
@@ -419,7 +488,9 @@ fn tool_calls_markdown(value: Option<&Value>) -> Option<String> {
     let calls = value?.as_array()?;
     let mut blocks = Vec::new();
     for call in calls {
-        let object = call.as_object()?;
+        let Some(object) = call.as_object() else {
+            continue;
+        };
         let function = object.get("function").and_then(Value::as_object);
         let name = function
             .and_then(|function| function.get("name"))
@@ -434,6 +505,58 @@ fn tool_calls_markdown(value: Option<&Value>) -> Option<String> {
         blocks.push(format!("**Tool call: {name}**\n```json\n{arguments}\n```"));
     }
     (!blocks.is_empty()).then(|| blocks.join("\n\n"))
+}
+
+fn tool_call_states_markdown(value: Option<&Value>) -> Option<String> {
+    let states = value?.as_array()?;
+    let mut blocks = Vec::new();
+    for state in states {
+        let Some(obj) = state.as_object() else {
+            continue;
+        };
+        let call = obj.get("toolCall").and_then(Value::as_object);
+        let name = call
+            .and_then(|c| c.get("function"))
+            .and_then(Value::as_object)
+            .and_then(|f| f.get("name"))
+            .and_then(Value::as_str)
+            .or_else(|| obj.get("name").and_then(Value::as_str))
+            .unwrap_or("tool");
+        let mut section = format!("**Tool state: {name}**");
+        if let Some(output) = obj.get("output").and_then(Value::as_array) {
+            let texts: Vec<String> = output
+                .iter()
+                .filter_map(|item| item.get("content").and_then(Value::as_str))
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .collect();
+            if !texts.is_empty() {
+                section.push_str(&format!("\n```text\n{}\n```", texts.join("\n")));
+            }
+        }
+        blocks.push(section);
+    }
+    (!blocks.is_empty()).then(|| blocks.join("\n\n"))
+}
+
+fn context_items_markdown(value: Option<&Value>) -> Option<String> {
+    let items = value?.as_array()?;
+    let mut lines = Vec::new();
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let name = obj
+            .get("name")
+            .or_else(|| obj.get("description"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(name) = name {
+            lines.push(format!("- `{name}`"));
+        }
+    }
+    (!lines.is_empty()).then(|| format!("**Context**\n{}", lines.join("\n")))
 }
 
 fn pretty_json(value: &Value) -> String {

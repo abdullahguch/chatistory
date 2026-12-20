@@ -103,22 +103,47 @@ pub fn build_payload(
     }
     let contents = fs::read_to_string(path).map_err(|error| ChatistoryError::io(path, error))?;
 
-    let session_id = path
+    let rel = path.strip_prefix(root).ok();
+    let is_subagent = rel.is_some_and(|r| {
+        r.components()
+            .any(|c| c.as_os_str().to_string_lossy() == "subagents")
+    });
+    let base_stem = path
         .file_stem()
         .and_then(|stem| stem.to_str())
-        .unwrap_or("session")
-        .to_string();
-    let project_dir = path
-        .strip_prefix(root)
-        .ok()
+        .unwrap_or("session");
+    let session_id = if is_subagent {
+        if let Some(rel_path) = rel {
+            let parent_session = rel_path
+                .components()
+                .nth(1)
+                .map(|c| c.as_os_str().to_string_lossy().to_string())
+                .unwrap_or_default();
+            if !parent_session.is_empty() && parent_session != "subagents" {
+                format!("{parent_session}:{base_stem}")
+            } else {
+                base_stem.to_string()
+            }
+        } else {
+            base_stem.to_string()
+        }
+    } else {
+        base_stem.to_string()
+    };
+    let project_dir = rel
         .and_then(|relative| relative.components().next())
         .map(|component| component.as_os_str().to_string_lossy().to_string())
         .unwrap_or_default();
-    let workspace_path = decode_project_dir(&project_dir);
+    let mut workspace_path = decode_project_dir(&project_dir);
+    let mut saw_cwd = false;
 
     let mut summary_title: Option<String> = None;
     let mut parsed: Vec<ParsedLine> = Vec::new();
     let mut index_by_id: HashMap<String, usize> = HashMap::new();
+    // Track ALL line uuid -> parentUuid edges (even skipped progress/compact
+    // lines) so surviving messages walk up to their nearest kept ancestor
+    // instead of flattening branches and sidechains.
+    let mut all_parents: HashMap<String, String> = HashMap::new();
 
     for (line_number, raw_line) in contents.lines().enumerate() {
         let line = raw_line.trim();
@@ -132,14 +157,45 @@ pub fn build_payload(
             continue;
         };
 
+        if let (Some(uid), Some(pid)) = (
+            object
+                .get("uuid")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty()),
+            object
+                .get("parentUuid")
+                .or_else(|| object.get("parent_uuid"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty()),
+        ) {
+            if uid != pid {
+                all_parents.insert(uid.to_string(), pid.to_string());
+            }
+        }
+
+        if !saw_cwd {
+            if let Some(cwd) = object
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+            {
+                workspace_path = Some(cwd.to_string());
+                saw_cwd = true;
+            }
+        }
+
         let line_type = object
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or_default();
 
-        if line_type == "summary" {
+        if line_type == "summary" || line_type == "custom-title" {
             if let Some(summary) = object
                 .get("summary")
+                .or_else(|| object.get("customTitle"))
                 .or_else(|| object.get("title"))
                 .and_then(Value::as_str)
                 .map(str::trim)
@@ -221,7 +277,7 @@ pub fn build_payload(
             model_slug,
             created_at,
             assets: rendered.assets,
-            prepared: rendered.prepared_contents.into_iter().enumerate().collect(),
+            prepared: rendered.prepared_contents,
         };
 
         // Streaming assistant messages may append updated lines with the same
@@ -241,14 +297,27 @@ pub fn build_payload(
     }
 
     let known_ids: HashSet<String> = parsed.iter().map(|line| line.message_id.clone()).collect();
+    let resolve_ancestor = |start: &str| -> Option<String> {
+        let mut visited = HashSet::new();
+        let mut cursor = Some(start);
+        while let Some(current) = cursor {
+            if !visited.insert(current) {
+                return None;
+            }
+            if known_ids.contains(current) {
+                return Some(current.to_string());
+            }
+            cursor = all_parents.get(current).map(String::as_str);
+        }
+        None
+    };
+
     let mut previous_in_file: Option<String> = None;
     for line in &mut parsed {
-        // Keep parent links only when the parent exists in this session; some
-        // logs reference summary/compact sentinel UUIDs that are not messages.
-        if let Some(parent) = &line.parent_id {
-            if !known_ids.contains(parent) {
-                line.parent_id = None;
-            }
+        // Walk through skipped progress/compact/empty lines to the nearest kept
+        // ancestor so branching sidechains stay attached properly.
+        if let Some(parent) = line.parent_id.clone() {
+            line.parent_id = resolve_ancestor(&parent);
         }
         if line.parent_id.is_none() {
             line.parent_id = previous_in_file.clone();
@@ -363,7 +432,7 @@ struct RenderedContent {
     text: String,
     thinking: Option<String>,
     assets: Vec<IngestAssetRef>,
-    prepared_contents: Vec<PreparedAssetContent>,
+    prepared_contents: Vec<(usize, PreparedAssetContent)>,
     only_tool_results: bool,
 }
 
@@ -403,7 +472,7 @@ fn render_message_content(content: Option<&Value>) -> RenderedContent {
                             }
                         }
                     }
-                    "thinking" => {
+                    "thinking" | "redacted_thinking" => {
                         if let Some(thinking) = object
                             .get("thinking")
                             .or_else(|| object.get("text"))
@@ -412,6 +481,8 @@ fn render_message_content(content: Option<&Value>) -> RenderedContent {
                             if !thinking.trim().is_empty() {
                                 thinking_parts.push(thinking.to_string());
                             }
+                        } else if block_type == "redacted_thinking" {
+                            thinking_parts.push("_(redacted thinking)_".to_string());
                         }
                     }
                     "tool_use" | "server_tool_use" => {
@@ -424,19 +495,21 @@ fn render_message_content(content: Option<&Value>) -> RenderedContent {
                     }
                     "tool_result" => {
                         tool_results += 1;
-                        let result = object
-                            .get("content")
-                            .map(flatten_tool_result)
-                            .unwrap_or_default();
+                        let result = flatten_tool_result_with_assets(
+                            object.get("content"),
+                            &mut assets,
+                            &mut prepared_contents,
+                        );
                         if !result.trim().is_empty() {
                             text_parts.push(format!("```text\n{result}\n```"));
                         }
                     }
-                    "image" => {
+                    "image" | "document" => {
                         if let Some((asset, prepared)) = image_block_asset(object) {
+                            let idx = assets.len();
                             assets.push(asset);
                             if let Some(prepared) = prepared {
-                                prepared_contents.push(prepared);
+                                prepared_contents.push((idx, prepared));
                             }
                         }
                     }
@@ -463,6 +536,42 @@ fn render_message_content(content: Option<&Value>) -> RenderedContent {
         only_tool_results: block_count > 0 && tool_results == block_count,
         assets,
         prepared_contents,
+    }
+}
+
+fn flatten_tool_result_with_assets(
+    value: Option<&Value>,
+    assets: &mut Vec<IngestAssetRef>,
+    prepared_contents: &mut Vec<(usize, PreparedAssetContent)>,
+) -> String {
+    let Some(value) = value else {
+        return String::new();
+    };
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Array(items) => {
+            let mut parts = Vec::new();
+            for item in items {
+                if let Some(obj) = item.as_object() {
+                    if matches!(obj.get("type").and_then(Value::as_str), Some("image" | "document")) {
+                        if let Some((asset, prep)) = image_block_asset(obj) {
+                            let idx = assets.len();
+                            assets.push(asset);
+                            if let Some(prep) = prep {
+                                prepared_contents.push((idx, prep));
+                            }
+                            continue;
+                        }
+                    }
+                }
+                let text = flatten_tool_result(item);
+                if !text.trim().is_empty() {
+                    parts.push(text);
+                }
+            }
+            parts.join("\n\n")
+        }
+        other => flatten_tool_result(other),
     }
 }
 
@@ -532,6 +641,9 @@ fn image_block_asset(
             _ => {}
         }
     }
+
+    // Never emit an unresolvable asset ref when base64 decoding failed.
+    prepared.as_ref()?;
 
     Some((
         IngestAssetRef {

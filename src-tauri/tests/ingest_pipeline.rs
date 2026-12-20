@@ -361,3 +361,139 @@ fn replace_messages_prunes_stale_messages_and_keeps_search_index_in_sync() {
         .unwrap();
     assert_eq!(dangling_parents, 0);
 }
+
+#[test]
+fn partial_updates_preserve_richer_existing_fields_and_prevent_cycles() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let vault = Vault::create(directory.path().join("vault")).expect("create vault");
+    let database = vault.db();
+
+    let mut initial = common::simple_payload(
+        "conv-preserve",
+        Platform::Chatgpt,
+        "Rich Title",
+        "Prompt text",
+        "Detailed answer",
+    );
+    initial.model_slug = Some("gpt-4o".to_string());
+    initial.messages[1].thinking_markdown = Some("deep chain of thought".to_string());
+    initial.messages[1].model_slug = Some("o3".to_string());
+    initial.messages[1].raw_payload_json = Some(r#"{"raw":true}"#.to_string());
+    process_payload(database, &initial).expect("initial ingest");
+
+    // Stale/DOM fallback omits thinking, model, raw JSON, and sends empty title.
+    let mut partial = common::simple_payload(
+        "conv-preserve",
+        Platform::Chatgpt,
+        "Untitled",
+        "Prompt text",
+        "Detailed answer",
+    );
+    partial.updated_at = initial.updated_at - 1000;
+    partial.model_slug = None;
+    partial.messages[1].thinking_markdown = None;
+    partial.messages[1].model_slug = None;
+    partial.messages[1].raw_payload_json = None;
+    partial.messages[1].content_markdown = "".to_string();
+    partial.messages[1].created_at = 0;
+    process_payload(database, &partial).expect("partial ingest");
+
+    // Cross-payload cycle attempt: send ONLY u1 -> a1 while DB has a1 -> u1.
+    let mut cycle_attempt = common::simple_payload(
+        "conv-preserve",
+        Platform::Chatgpt,
+        "Rich Title",
+        "Prompt text",
+        "Detailed answer",
+    );
+    cycle_attempt.messages.truncate(1);
+    cycle_attempt.messages[0].external_parent_id = Some("a1".to_string());
+    process_payload(database, &cycle_attempt).expect("cross-payload cycle rejected safely");
+
+    let detail = database
+        .get_conversation(&database.find_conversation_id("chatgpt", "conv-preserve").unwrap().unwrap())
+        .expect("get detail");
+    assert_eq!(detail.title, "Rich Title");
+    assert_eq!(detail.model_slug.as_deref(), Some("gpt-4o"));
+
+    let u1 = detail.messages.iter().find(|m| m.external_message_id == "u1").unwrap();
+    let a1 = detail.messages.iter().find(|m| m.external_message_id == "a1").unwrap();
+    assert_eq!(u1.parent_message_id, None, "cross-payload cycle must be rejected");
+    assert_eq!(a1.parent_message_id.as_deref(), Some(u1.id.as_str()));
+    assert_eq!(a1.content_markdown, "Detailed answer");
+    assert_eq!(a1.thinking_markdown.as_deref(), Some("deep chain of thought"));
+    assert_eq!(a1.model_slug.as_deref(), Some("o3"));
+    assert_eq!(a1.raw_payload_json.as_deref(), Some(r#"{"raw":true}"#));
+}
+
+#[test]
+fn same_sha256_assets_attach_to_multiple_messages() {
+    use chatistory_lib::ingest::{store_asset_bytes, AssetType, NewAsset};
+
+    let directory = tempfile::tempdir().expect("temp dir");
+    let vault = Vault::create(directory.path().join("vault")).expect("create vault");
+    let payload = common::branching_payload();
+    let outcome = process_payload(vault.db(), &payload).expect("ingest");
+    let detail = vault.db().get_conversation(&outcome.conversation_id).expect("detail");
+    let m1 = detail.messages.iter().find(|m| m.external_message_id == "a1").unwrap();
+    let m2 = detail.messages.iter().find(|m| m.external_message_id == "a2").unwrap();
+
+    let bytes = b"shared-image-bytes-across-branches";
+    let first = store_asset_bytes(
+        vault.db(),
+        vault.root(),
+        NewAsset {
+            conversation_id: &outcome.conversation_id,
+            message_id: Some(&m1.id),
+            asset_type: AssetType::Image,
+            mime_type: "image/png",
+            original_filename: Some("branch1.png"),
+            source_url: None,
+        },
+        bytes,
+    )
+    .expect("first store");
+    let second = store_asset_bytes(
+        vault.db(),
+        vault.root(),
+        NewAsset {
+            conversation_id: &outcome.conversation_id,
+            message_id: Some(&m2.id),
+            asset_type: AssetType::Image,
+            mime_type: "image/png",
+            original_filename: Some("branch2.png"),
+            source_url: None,
+        },
+        bytes,
+    )
+    .expect("second store");
+
+    assert_eq!(first.sha256, second.sha256);
+    assert_eq!(first.relative_path, second.relative_path);
+    assert_ne!(first.asset_id, second.asset_id);
+    assert!(second.deduplicated);
+
+    let after = vault.db().get_conversation(&outcome.conversation_id).expect("detail after");
+    assert_eq!(
+        after.messages.iter().find(|m| m.id == m1.id).unwrap().assets.len(),
+        1
+    );
+    assert_eq!(
+        after.messages.iter().find(|m| m.id == m2.id).unwrap().assets.len(),
+        1
+    );
+}
+
+#[test]
+fn decodes_data_urls_for_local_assets() {
+    use chatistory_lib::ingest::decode_data_url;
+
+    let (bytes, mime) = decode_data_url("data:image/png;base64,aGVsbG8=").expect("decode b64");
+    assert_eq!(bytes, b"hello");
+    assert_eq!(mime.as_deref(), Some("image/png"));
+
+    let (plain, mime) = decode_data_url("data:text/plain,hello%20world").expect("decode plain");
+    assert_eq!(plain, b"hello world");
+    assert_eq!(mime.as_deref(), Some("text/plain"));
+    assert!(decode_data_url("https://example.com/a.png").is_none());
+}

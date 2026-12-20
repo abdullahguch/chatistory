@@ -95,10 +95,17 @@ pub fn ingest_database(vault: &Vault, db_path: &Path, only_changed: bool) -> Res
     let mut messages = 0u64;
 
     for conversation in conversations {
+        let max_id = conversation
+            .payload
+            .messages
+            .last()
+            .map(|m| m.external_message_id.as_str())
+            .unwrap_or_default();
         let key = format!(
-            "{vault_key}::{}::{}",
+            "{vault_key}::{}::{}::{}::{max_id}",
             db_path.display(),
-            conversation.payload.external_id
+            conversation.payload.external_id,
+            conversation.payload.messages.len()
         );
         if only_changed {
             let seen = seen_cache()
@@ -280,7 +287,38 @@ fn build_conversation(group: TurnGroup) -> Option<ParsedConversation> {
         }
 
         let user_id = format!("anythingllm-{}-user", turn.chat_id);
-        if !turn.prompt.trim().is_empty() {
+        let response = parse_response(&turn.response);
+        if model.is_none() {
+            model = response.model.clone();
+        }
+        let has_prompt = !turn.prompt.trim().is_empty();
+        // When a turn has a user prompt, attach uploaded files/images to the
+        // user message instead of attributing them to the assistant reply.
+        let (user_assets, user_prepared, assistant_assets, assistant_prepared) = if has_prompt {
+            (
+                response.assets,
+                response.prepared,
+                Vec::new(),
+                Vec::new(),
+            )
+        } else {
+            (
+                Vec::new(),
+                Vec::new(),
+                response.assets,
+                response.prepared,
+            )
+        };
+
+        if has_prompt {
+            let message_index = messages.len();
+            for (asset_index, content) in user_prepared {
+                prepared.push(PreparedAsset {
+                    message_index,
+                    asset_index,
+                    content,
+                });
+            }
             messages.push(IngestMessage {
                 external_message_id: user_id.clone(),
                 external_parent_id: previous.clone(),
@@ -289,21 +327,18 @@ fn build_conversation(group: TurnGroup) -> Option<ParsedConversation> {
                 thinking_markdown: None,
                 model_slug: None,
                 created_at: timestamp,
-                assets: Vec::new(),
+                assets: user_assets,
                 raw_payload_json: None,
             });
             previous = Some(user_id);
         }
 
-        let response = parse_response(&turn.response);
-        if model.is_none() {
-            model = response.model.clone();
-        }
-        if !response.text.trim().is_empty() || !response.assets.is_empty() {
+        if !response.text.trim().is_empty() || !assistant_assets.is_empty() {
             let message_id = format!("anythingllm-{}-assistant", turn.chat_id);
-            for (asset_index, content) in response.prepared.into_iter().enumerate() {
+            let message_index = messages.len();
+            for (asset_index, content) in assistant_prepared {
                 prepared.push(PreparedAsset {
-                    message_index: messages.len(),
+                    message_index,
                     asset_index,
                     content,
                 });
@@ -316,7 +351,7 @@ fn build_conversation(group: TurnGroup) -> Option<ParsedConversation> {
                 thinking_markdown: None,
                 model_slug: None,
                 created_at: timestamp + 1,
-                assets: response.assets,
+                assets: assistant_assets,
                 raw_payload_json: None,
             });
             previous = Some(message_id);
@@ -396,7 +431,7 @@ struct RenderedResponse {
     text: String,
     model: Option<String>,
     assets: Vec<crate::ingest::IngestAssetRef>,
-    prepared: Vec<crate::ingest::PreparedAssetContent>,
+    prepared: Vec<(usize, crate::ingest::PreparedAssetContent)>,
 }
 
 fn parse_response(raw: &str) -> RenderedResponse {
@@ -425,7 +460,7 @@ fn parse_response(raw: &str) -> RenderedResponse {
     }
 
     let mut assets = Vec::new();
-    let mut prepared = Vec::new();
+    let mut prepared: Vec<(usize, crate::ingest::PreparedAssetContent)> = Vec::new();
     if let Some(attachments) = object.get("attachments").and_then(Value::as_array) {
         for attachment in attachments {
             let Some(attachment) = attachment.as_object() else {
@@ -435,14 +470,33 @@ fn parse_response(raw: &str) -> RenderedResponse {
                 .get("url")
                 .or_else(|| attachment.get("contentString"))
                 .and_then(Value::as_str);
+            let mime = attachment
+                .get("mime")
+                .or_else(|| attachment.get("mimeType"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let inferred_type = if !mime.is_empty() {
+                AssetType::from_mime(mime)
+            } else if let Some(u) = url {
+                if u.starts_with("data:image/") {
+                    AssetType::Image
+                } else if u.starts_with("data:audio/") {
+                    AssetType::Audio
+                } else if u.starts_with("data:video/") {
+                    AssetType::Video
+                } else {
+                    AssetType::Document
+                }
+            } else {
+                AssetType::Document
+            };
             if let Some(url) = url {
                 if url.starts_with("data:") || url.starts_with("http") {
-                    if let Some((asset, content)) =
-                        url_asset(url, assets.len(), AssetType::Document)
-                    {
+                    if let Some((asset, content)) = url_asset(url, assets.len(), inferred_type) {
+                        let idx = assets.len();
                         assets.push(asset);
                         if let Some(content) = content {
-                            prepared.push(content);
+                            prepared.push((idx, content));
                         }
                         continue;
                     }

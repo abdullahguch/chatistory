@@ -156,7 +156,55 @@ fn read_zip(
                 .read_to_string(&mut contents)
                 .map_err(|error| ChatistoryError::io(path, error))?;
         }
-        let value: Value = serde_json::from_str(&contents).map_err(ChatistoryError::from)?;
+        let mut value: Value = serde_json::from_str(&contents).map_err(ChatistoryError::from)?;
+        // Also hydrate external `Data/Files/*` entries bundled inside the v1 backup ZIP.
+        let mut zip_files: HashMap<String, Vec<u8>> = HashMap::new();
+        for idx in 0..archive.len() {
+            if idx == index {
+                continue;
+            }
+            if let Ok(mut entry) = archive.by_index(idx) {
+                if entry.is_dir() {
+                    continue;
+                }
+                let name = entry.name().to_string();
+                if (name.contains("Data/Files/") || name.contains("files/"))
+                    && entry.size() <= MAX_JSON_BYTES
+                {
+                    let mut buf = Vec::new();
+                    if entry.read_to_end(&mut buf).is_ok() && !buf.is_empty() {
+                        if let Some(base) = Path::new(&name).file_name().and_then(|n| n.to_str()) {
+                            zip_files.insert(base.to_string(), buf);
+                        }
+                    }
+                }
+            }
+        }
+        if !zip_files.is_empty() {
+            if let Some(files) = value
+                .get_mut("indexedDB")
+                .and_then(|v| v.get_mut("files"))
+                .and_then(Value::as_array_mut)
+            {
+                for file_obj in files {
+                    if let Some(obj) = file_obj.as_object_mut() {
+                        if obj.get("base64").is_some() {
+                            continue;
+                        }
+                        let candidate_name = obj
+                            .get("name")
+                            .or_else(|| obj.get("id"))
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        if let Some(name) = candidate_name {
+                            if let Some(bytes) = zip_files.get(&name) {
+                                obj.insert("base64".to_string(), Value::String(encode_base64(bytes)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         return legacy_conversations(&value);
     }
 
@@ -172,6 +220,7 @@ fn read_zip(
                 MAX_DATABASE_BYTES
             )));
         }
+        let db_name = entry.name().to_string();
         let directory = tempfile::Builder::new()
             .prefix("chatistory-cherry-")
             .tempdir()
@@ -182,6 +231,19 @@ fn read_zip(
         std::io::copy(&mut entry, &mut output)
             .map_err(|error| ChatistoryError::io(&target, error))?;
         drop(output);
+        drop(entry);
+        // Extract `-wal` and `-shm` sidecars if present in the backup ZIP.
+        for suffix in ["-wal", "-shm"] {
+            let sidecar_name = format!("{db_name}{suffix}");
+            if let Ok(mut sidecar) = archive.by_name(&sidecar_name) {
+                if sidecar.size() <= MAX_DATABASE_BYTES {
+                    let sidecar_target = directory.path().join(format!("cherry.db{suffix}"));
+                    if let Ok(mut out) = fs::File::create(&sidecar_target) {
+                        let _ = std::io::copy(&mut sidecar, &mut out);
+                    }
+                }
+            }
+        }
         return read_database(&target);
     }
 
@@ -349,12 +411,32 @@ fn legacy_conversations(
                 continue;
             }
 
-            let mut rendered = render_content(message.get("content"));
-            if rendered.is_empty() {
-                if let Some(message_blocks) = blocks_by_message.get(&message_id) {
-                    rendered = render_legacy_blocks(message_blocks, &files_by_id);
+            // Prefer rich `message_blocks` (thinking/code/images/tools) even when
+            // legacy `content` is non-empty, ordered by `message.blocks[]`.
+            let mut rendered = if let Some(message_blocks) = blocks_by_message.get(&message_id) {
+                let mut ordered = message_blocks.clone();
+                if let Some(order) = message.get("blocks").and_then(Value::as_array) {
+                    let rank: HashMap<&str, usize> = order
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, v)| v.as_str().map(|id| (id, i)))
+                        .collect();
+                    ordered.sort_by_key(|b| {
+                        b.get("id")
+                            .and_then(Value::as_str)
+                            .and_then(|id| rank.get(id).copied())
+                            .unwrap_or(usize::MAX)
+                    });
                 }
-            }
+                let rich = render_legacy_blocks(&ordered, &files_by_id);
+                if rich.is_empty() {
+                    render_content(message.get("content"))
+                } else {
+                    rich
+                }
+            } else {
+                render_content(message.get("content"))
+            };
             append_file_refs(message.get("files"), &files_by_id, &mut rendered);
 
             if rendered.is_empty() {
@@ -384,7 +466,7 @@ fn legacy_conversations(
             } else {
                 rendered.text_or_placeholder("_[image]_")
             };
-            for (asset_index, content) in rendered.prepared.into_iter().enumerate() {
+            for (asset_index, content) in rendered.prepared {
                 prepared.push(PreparedAsset {
                     message_index: messages.len(),
                     asset_index,
@@ -466,7 +548,7 @@ fn render_legacy_blocks(blocks: &[Value], files: &HashMap<String, Value>) -> Ren
     let mut text_parts: Vec<String> = Vec::new();
     let mut thinking: Vec<String> = Vec::new();
     let mut assets: Vec<IngestAssetRef> = Vec::new();
-    let mut prepared: Vec<PreparedAssetContent> = Vec::new();
+    let mut prepared: Vec<(usize, PreparedAssetContent)> = Vec::new();
 
     for block in blocks {
         let Some(block) = block.as_object() else {
@@ -503,8 +585,11 @@ fn render_legacy_blocks(blocks: &[Value], files: &HashMap<String, Value>) -> Ren
                 let mut rendered = RenderedContent::default();
                 let block_value = Value::Object(block.clone());
                 append_block_media(&block_value, files, &mut rendered);
+                let base_idx = assets.len();
                 assets.extend(rendered.assets);
-                prepared.extend(rendered.prepared);
+                for (offset, content) in rendered.prepared {
+                    prepared.push((base_idx + offset, content));
+                }
             }
             "citation" => {
                 if let Some(response) = block.get("response").and_then(Value::as_str) {
@@ -571,10 +656,7 @@ fn append_file_refs(
         let asset_type = AssetType::from_mime(mime);
 
         if let Some(asset) = file_content_asset(file, mime.to_string(), asset_type) {
-            rendered.assets.push(asset.0);
-            if let Some(prepared) = asset.1 {
-                rendered.prepared.push(prepared);
-            }
+            rendered.push_asset(asset.0, asset.1);
         } else if rendered.text.is_empty() {
             rendered.text = format!("📎 {name}");
         }
@@ -590,10 +672,7 @@ fn append_block_media(
         if let Some((asset, prepared)) =
             crate::watchers::common::url_asset(url, rendered.assets.len(), AssetType::Image)
         {
-            rendered.assets.push(asset);
-            if let Some(prepared) = prepared {
-                rendered.prepared.push(prepared);
-            }
+            rendered.push_asset(asset, prepared);
             return;
         }
     }
@@ -607,10 +686,7 @@ fn append_block_media(
             if let Some((asset, prepared)) =
                 file_content_asset(entry, mime.to_string(), AssetType::Image)
             {
-                rendered.assets.push(asset);
-                if let Some(prepared) = prepared {
-                    rendered.prepared.push(prepared);
-                }
+                rendered.push_asset(asset, prepared);
             }
         }
     }
@@ -678,28 +754,90 @@ fn read_database(path: &Path) -> Result<Vec<(IngestConversationPayload, Vec<Prep
     Ok(topics)
 }
 
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn sqlite_columns(conn: &rusqlite::Connection, table: &str) -> HashSet<String> {
+    let mut cols = HashSet::new();
+    let sql = format!("PRAGMA table_info(\"{}\")", table.replace('"', "\"\""));
+    if let Ok(mut stmt) = conn.prepare(&sql) {
+        if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) {
+            for name in rows.flatten() {
+                cols.insert(name);
+            }
+        }
+    }
+    cols
+}
+
+fn sql_timestamp_millis(value: rusqlite::types::Value) -> Option<i64> {
+    match value {
+        rusqlite::types::Value::Integer(n) => {
+            Some(crate::watchers::common::normalize_epoch_millis(n))
+        }
+        rusqlite::types::Value::Real(f) if f.is_finite() => {
+            Some(crate::watchers::common::normalize_epoch_millis(f as i64))
+        }
+        rusqlite::types::Value::Text(s) => {
+            let trimmed = s.trim();
+            if let Ok(n) = trimmed.parse::<i64>() {
+                Some(crate::watchers::common::normalize_epoch_millis(n))
+            } else {
+                crate::util::parse_rfc3339_millis(trimmed)
+            }
+        }
+        _ => None,
+    }
+}
+
 fn read_sqlite_topics(
     db: &ReadOnlyDb,
     topic_table: &str,
     message_table: &str,
 ) -> Result<Vec<(IngestConversationPayload, Vec<PreparedAsset>)>> {
+    let t_cols = sqlite_columns(&db.conn, topic_table);
+    let m_cols = sqlite_columns(&db.conn, message_table);
+
+    let t_name = if t_cols.contains("name") { "name" } else { "NULL" };
+    let t_created = if t_cols.contains("createdAt") { "createdAt" } else { "NULL" };
+    let t_updated = if t_cols.contains("updatedAt") { "updatedAt" } else { "NULL" };
+
     let mut topics: HashMap<String, TopicRow> = HashMap::new();
-    let topic_sql = format!("SELECT id, name, createdAt, updatedAt FROM {topic_table}");
+    let topic_sql = format!("SELECT id, {t_name}, {t_created}, {t_updated} FROM {topic_table}");
     let mut statement = db.conn.prepare(&topic_sql).map_err(sql_error)?;
     let mut rows = statement.query([]).map_err(sql_error)?;
     while let Some(row) = rows.next().map_err(sql_error)? {
         let id: String = row.get(0).map_err(sql_error)?;
         let name: Option<String> = row.get(1).ok().flatten();
         let created_at = row
-            .get::<_, Option<i64>>(2)
+            .get::<_, rusqlite::types::Value>(2)
             .ok()
-            .flatten()
-            .map(crate::watchers::common::normalize_epoch_millis);
+            .and_then(sql_timestamp_millis);
         let updated_at = row
-            .get::<_, Option<i64>>(3)
+            .get::<_, rusqlite::types::Value>(3)
             .ok()
-            .flatten()
-            .map(crate::watchers::common::normalize_epoch_millis);
+            .and_then(sql_timestamp_millis);
         topics.insert(
             id.clone(),
             TopicRow {
@@ -714,8 +852,15 @@ fn read_sqlite_topics(
     drop(rows);
     drop(statement);
 
+    let m_parent = if m_cols.contains("parentId") { "parentId" } else { "NULL" };
+    let m_topic = if m_cols.contains("topicId") { "topicId" } else { "NULL" };
+    let m_role = if m_cols.contains("role") { "role" } else { "''" };
+    let m_data = if m_cols.contains("data") { "data" } else { "NULL" };
+    let m_created = if m_cols.contains("createdAt") { "createdAt" } else { "NULL" };
+    let order = if m_cols.contains("createdAt") { "ORDER BY createdAt" } else { "" };
+
     let message_sql = format!(
-        "SELECT id, parentId, topicId, role, data, createdAt FROM {message_table} ORDER BY createdAt"
+        "SELECT id, {m_parent}, {m_topic}, {m_role}, {m_data}, {m_created} FROM {message_table} {order}"
     );
     let mut statement = db.conn.prepare(&message_sql).map_err(sql_error)?;
     let mut rows = statement.query([]).map_err(sql_error)?;
@@ -730,10 +875,9 @@ fn read_sqlite_topics(
             .unwrap_or_default();
         let data_json: Option<String> = row.get(4).ok().flatten();
         let created_at = row
-            .get::<_, Option<i64>>(5)
+            .get::<_, rusqlite::types::Value>(5)
             .ok()
-            .flatten()
-            .map(crate::watchers::common::normalize_epoch_millis)
+            .and_then(sql_timestamp_millis)
             .unwrap_or_else(now_millis);
         let Some(topic_id) = topic_id else {
             continue;
@@ -786,12 +930,14 @@ fn build_sqlite_conversation(topic: TopicRow) -> (IngestConversationPayload, Vec
     let mut model: Option<String> = None;
     let mut updated_at = topic.updated_at.unwrap_or(topic.created_at.unwrap_or(0));
 
+    let root_ids: HashSet<String> = topic
+        .messages
+        .iter()
+        .filter(|m| m.role.eq_ignore_ascii_case("root"))
+        .map(|m| m.id.clone())
+        .collect();
+
     for message in &topic.messages {
-        if role_from(&message.role) == MessageRole::User
-            && message.role.eq_ignore_ascii_case("root")
-        {
-            continue;
-        }
         if message.role.eq_ignore_ascii_case("root") {
             continue;
         }
@@ -818,16 +964,21 @@ fn build_sqlite_conversation(topic: TopicRow) -> (IngestConversationPayload, Vec
         } else {
             rendered.text_or_placeholder("_[image]_")
         };
-        for (asset_index, content) in rendered.prepared.into_iter().enumerate() {
+        for (asset_index, content) in rendered.prepared {
             prepared.push(PreparedAsset {
                 message_index: messages.len(),
                 asset_index,
                 content,
             });
         }
+        let parent_id = message
+            .parent_id
+            .as_deref()
+            .filter(|pid| !root_ids.contains(*pid) && *pid != "root")
+            .map(str::to_string);
         messages.push(IngestMessage {
             external_message_id: message.id.clone(),
-            external_parent_id: message.parent_id.clone(),
+            external_parent_id: parent_id,
             role: role_from(&message.role),
             content_markdown: text,
             thinking_markdown: rendered.thinking,

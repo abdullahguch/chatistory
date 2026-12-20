@@ -5,7 +5,9 @@
 //! `tool_result`) and attachments. Extracted attachment text is stored inline;
 //! files shipped alongside the export are copied into the vault.
 
-use std::path::Path;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
@@ -23,8 +25,25 @@ use super::{
 };
 
 pub fn import(path: &Path, vault: &Vault) -> Result<ImportReport> {
-    let (root, conversations_file) = locate_export_file(path, "conversations.json")?;
-    let mut report = ImportReport::new(Platform::Claude, &conversations_file);
+    let _temp_dir: Option<tempfile::TempDir>;
+    let search_path: PathBuf;
+
+    if path.is_file()
+        && path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+    {
+        let dir = extract_zip_to_temp(path)?;
+        search_path = dir.path().to_path_buf();
+        _temp_dir = Some(dir);
+    } else {
+        search_path = path.to_path_buf();
+        _temp_dir = None;
+    }
+
+    let (root, conversations_file) = locate_export_file(&search_path, "conversations.json")?;
+    let mut report = ImportReport::new(Platform::Claude, path);
 
     let value = read_json_file(&conversations_file)?;
     let conversations = value.as_array().ok_or_else(|| {
@@ -60,6 +79,43 @@ pub fn import(path: &Path, vault: &Vault) -> Result<ImportReport> {
     }
 
     Ok(report)
+}
+
+fn extract_zip_to_temp(zip_path: &Path) -> Result<tempfile::TempDir> {
+    let file = fs::File::open(zip_path).map_err(|error| ChatistoryError::io(zip_path, error))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|error| ChatistoryError::InvalidPayload(format!("invalid zip archive: {error}")))?;
+    let dir = tempfile::Builder::new()
+        .prefix("chatistory-claude-")
+        .tempdir()
+        .map_err(|error| ChatistoryError::io(zip_path, error))?;
+    let mut total_bytes: u64 = 0;
+    const MAX_EXTRACT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|error| ChatistoryError::InvalidPayload(format!("zip entry error: {error}")))?;
+        let Some(rel) = entry.enclosed_name().map(PathBuf::from) else {
+            continue;
+        };
+        let target = dir.path().join(rel);
+        if entry.is_dir() {
+            let _ = fs::create_dir_all(&target);
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let mut out = fs::File::create(&target).map_err(|error| ChatistoryError::io(&target, error))?;
+        let copied = io::copy(&mut entry, &mut out).map_err(|error| ChatistoryError::io(&target, error))?;
+        total_bytes = total_bytes.saturating_add(copied);
+        if total_bytes > MAX_EXTRACT_BYTES {
+            return Err(ChatistoryError::InvalidPayload(
+                "export archive exceeds size limit".to_string(),
+            ));
+        }
+    }
+    Ok(dir)
 }
 
 fn conversation_label(conversation: &Value, index: usize) -> String {
@@ -185,8 +241,13 @@ fn build_payload(
             .or_else(|| message.get("parent_message_id"))
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|value| !value.is_empty() && *value != message_id)
-            .map(str::to_string);
+            .filter(|value| {
+                !value.is_empty()
+                    && *value != message_id
+                    && *value != "00000000-0000-4000-8000-000000000000"
+            })
+            .map(str::to_string)
+            .or_else(|| messages.last().map(|prev: &IngestMessage| prev.external_message_id.clone()));
 
         let message_time = parse_time(message.get("created_at"))
             .or_else(|| parse_time(message.get("updated_at")))
@@ -303,6 +364,17 @@ fn render_message_content(message: &Map<String, Value>) -> RenderedContent {
                         .unwrap_or_else(|| "{}".to_string());
                     text_parts.push(format!("**Tool call: {name}**\n```json\n{input}\n```"));
                 }
+                "image" => {
+                    if let Some(source) = object.get("source").and_then(Value::as_object) {
+                        let media = source
+                            .get("media_type")
+                            .and_then(Value::as_str)
+                            .unwrap_or("image/png");
+                        text_parts.push(format!("_[image: {media}]_"));
+                    } else {
+                        text_parts.push("_[image]_".to_string());
+                    }
+                }
                 "tool_result" => {
                     let result = object
                         .get("content")
@@ -380,16 +452,32 @@ fn collect_attachments(
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_string);
-        let mime_type = object
+        let raw_type = object
             .get("file_type")
             .or_else(|| object.get("mime_type"))
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| {
-                mime_from_filename(file_name.as_deref().unwrap_or_default()).to_string()
-            });
+            .filter(|value| !value.is_empty());
+        let mime_type = match raw_type {
+            Some(ft) if ft.contains('/') => ft.to_string(),
+            Some(short) => match short.to_ascii_lowercase().as_str() {
+                "pdf" => "application/pdf".to_string(),
+                "txt" | "text" | "log" => "text/plain".to_string(),
+                "md" | "markdown" => "text/markdown".to_string(),
+                "csv" => "text/csv".to_string(),
+                "json" => "application/json".to_string(),
+                "html" | "htm" => "text/html".to_string(),
+                "png" => "image/png".to_string(),
+                "jpg" | "jpeg" => "image/jpeg".to_string(),
+                "webp" => "image/webp".to_string(),
+                "gif" => "image/gif".to_string(),
+                "svg" => "image/svg+xml".to_string(),
+                "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document".to_string(),
+                "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".to_string(),
+                _ => mime_from_filename(file_name.as_deref().unwrap_or_default()).to_string(),
+            },
+            None => mime_from_filename(file_name.as_deref().unwrap_or_default()).to_string(),
+        };
 
         let asset_type = match object.get("type").and_then(Value::as_str) {
             Some(kind) if is_file => match kind {

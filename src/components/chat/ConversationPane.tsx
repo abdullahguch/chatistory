@@ -23,9 +23,11 @@ interface ConversationPaneProps {
   onSelectConversation: (conversationId: string, messageId?: string | null) => void;
 }
 
+const PAGE_SIZE = 100;
+
 function renderSnippet(snippet: string): ReactNode {
-  return snippet.split(/(\[[^\]]*\])/g).map((part, index) =>
-    part.startsWith("[") && part.endsWith("]") ? (
+  return snippet.split(/(\uE000[^\uE001]*\uE001)/g).map((part, index) =>
+    part.startsWith("\uE000") && part.endsWith("\uE001") ? (
       <mark key={index} className="rounded bg-accent/25 px-0.5 text-accent-soft">
         {part.slice(1, -1)}
       </mark>
@@ -49,6 +51,8 @@ export function ConversationPane({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [listLoading, setListLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
 
@@ -98,6 +102,7 @@ export function ConversationPane({
   useEffect(() => {
     if (!vaultOpen) {
       setConversations([]);
+      setHasMore(false);
       setListError(null);
       setListLoading(false);
       return;
@@ -108,10 +113,11 @@ export function ConversationPane({
     setListError(null);
 
     api
-      .listConversations(150, 0, platform)
+      .listConversations(PAGE_SIZE, 0, platform)
       .then((rows) => {
         if (!cancelled) {
           setConversations(rows);
+          setHasMore(rows.length === PAGE_SIZE);
           setListLoading(false);
         }
       })
@@ -126,6 +132,24 @@ export function ConversationPane({
       cancelled = true;
     };
   }, [vaultOpen, platform, refreshToken, reloadToken]);
+
+  const loadMore = () => {
+    if (!vaultOpen || loadingMore || !hasMore) return;
+    setLoadingMore(true);
+    api
+      .listConversations(PAGE_SIZE, conversations.length, platform)
+      .then((rows) => {
+        setConversations((current) => {
+          const seen = new Set(current.map((item) => item.id));
+          return [...current, ...rows.filter((item) => !seen.has(item.id))];
+        });
+        setHasMore(rows.length === PAGE_SIZE);
+      })
+      .catch((cause: unknown) => {
+        setListError(cause instanceof Error ? cause.message : String(cause));
+      })
+      .finally(() => setLoadingMore(false));
+  };
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -306,6 +330,22 @@ export function ConversationPane({
                 </li>
               ))}
             </ul>
+
+            {hasMore ? (
+              <div className="px-2 py-3">
+                <button
+                  type="button"
+                  className="vault-button-ghost w-full justify-center py-1.5 text-xs"
+                  onClick={loadMore}
+                  disabled={loadingMore}
+                >
+                  {loadingMore ? (
+                    <Loader2 className="size-3.5 animate-spin" aria-hidden />
+                  ) : null}
+                  {loadingMore ? "Loading…" : "Load more"}
+                </button>
+              </div>
+            ) : null}
           </>
         )}
       </div>

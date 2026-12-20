@@ -17,7 +17,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -161,9 +161,10 @@ pub fn export_vault(vault: &Vault, destination: &Path) -> Result<ArchiveReport> 
         writer
             .start_file(VAULT_DB_FILE, options)
             .map_err(|error| ChatistoryError::Other(format!("zip error: {error}")))?;
-        let db_bytes = fs::read(vault.root().join(VAULT_DB_FILE))
-            .map_err(|error| ChatistoryError::io(vault.root().join(VAULT_DB_FILE), error))?;
-        writer.write_all(&db_bytes).map_err(archive_io)?;
+        let db_file_path = vault.root().join(VAULT_DB_FILE);
+        let mut db_file =
+            File::open(&db_file_path).map_err(|error| ChatistoryError::io(&db_file_path, error))?;
+        io::copy(&mut db_file, &mut writer).map_err(archive_io)?;
 
         let assets_root = vault.assets_dir();
         let mut asset_files = Vec::new();
@@ -179,6 +180,11 @@ pub fn export_vault(vault: &Vault, destination: &Path) -> Result<ArchiveReport> 
                 };
                 if !entry.file_type().is_file() {
                     continue;
+                }
+                if let Some(name) = entry.file_name().to_str() {
+                    if name.ends_with(".tmp") || name.starts_with('.') {
+                        continue;
+                    }
                 }
                 let relative = entry
                     .path()
@@ -345,12 +351,8 @@ fn extract_archive(archive_path: &Path, target_root: &Path) -> Result<()> {
                 "archive entry {raw_name} is too large ({declared_size} bytes)"
             )));
         }
-        total_written = total_written.saturating_add(declared_size);
-        if total_written > MAX_ARCHIVE_TOTAL_BYTES {
-            return Err(ChatistoryError::InvalidPayload(
-                "archive expands beyond the size limit".to_string(),
-            ));
-        }
+        let remaining = MAX_ARCHIVE_TOTAL_BYTES.saturating_sub(total_written);
+        let entry_cap = MAX_ARCHIVE_ENTRY_BYTES.min(remaining);
 
         let destination = target_root.join(&raw_name);
         if let Some(parent) = destination.parent() {
@@ -358,14 +360,18 @@ fn extract_archive(archive_path: &Path, target_root: &Path) -> Result<()> {
         }
         let mut output =
             File::create(&destination).map_err(|error| ChatistoryError::io(&destination, error))?;
-        let mut limited = entry
-            .by_ref()
-            .take(MAX_ARCHIVE_ENTRY_BYTES.saturating_add(1));
+        let mut limited = entry.by_ref().take(entry_cap.saturating_add(1));
         let copied = io::copy(&mut limited, &mut output).map_err(archive_io)?;
         if copied > MAX_ARCHIVE_ENTRY_BYTES {
             return Err(ChatistoryError::InvalidPayload(format!(
                 "archive entry {raw_name} exceeds the size limit"
             )));
+        }
+        total_written = total_written.saturating_add(copied);
+        if total_written > MAX_ARCHIVE_TOTAL_BYTES {
+            return Err(ChatistoryError::InvalidPayload(
+                "archive expands beyond the size limit".to_string(),
+            ));
         }
 
         if raw_name == VAULT_META_FILE {
@@ -514,10 +520,8 @@ pub fn merge_vault(source: &Path, vault: &Vault) -> Result<MergeReport> {
         )));
     }
 
-    let source_conn = Connection::open_with_flags(
-        &db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
+    let source_db = crate::watchers::common::ReadOnlyDb::open(&db_path)?;
+    let source_conn = &source_db.conn;
 
     let mut report = MergeReport {
         source_path: source.display().to_string(),
@@ -586,7 +590,11 @@ pub fn merge_vault(source: &Path, vault: &Vault) -> Result<MergeReport> {
 
             let (target_conversation_id, source_wins) = match existing {
                 Some(existing) => {
-                    let source_wins = conversation.updated_at >= existing.updated_at;
+                    let source_wins = conversation.updated_at > existing.updated_at
+                        || (conversation.updated_at == existing.updated_at
+                            && (conversation.title.len() > existing.title.len()
+                                || (conversation.title.len() == existing.title.len()
+                                    && conversation.metadata_json > existing.metadata_json)));
                     let next_updated_at = existing.updated_at.max(conversation.updated_at);
                     let next_title = if source_wins {
                         conversation.title.clone()
@@ -823,18 +831,35 @@ pub fn merge_vault(source: &Path, vault: &Vault) -> Result<MergeReport> {
                     .and_then(|message_id| id_map.get(message_id))
                     .cloned();
 
-                let existing_asset: Option<(String, Option<String>)> = transaction
+                // 1) Exact match on (conversation, sha256, message_id) -> already present.
+                let exact_match: Option<String> = transaction
                     .query_row(
-                        "SELECT id, message_id FROM assets
+                        "SELECT id FROM assets
+                         WHERE conversation_id = ?1 AND sha256 = ?2 AND message_id IS ?3
+                         LIMIT 1",
+                        params![target_conversation_id, sha256, target_message_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if exact_match.is_some() {
+                    report.assets_deduplicated += 1;
+                    continue;
+                }
+
+                // 2) Existing row with same bytes in this conversation (maybe NULL message_id).
+                let existing_asset: Option<(String, Option<String>, String, i64)> = transaction
+                    .query_row(
+                        "SELECT id, message_id, relative_path, byte_size FROM assets
                          WHERE conversation_id = ?1 AND sha256 = ?2
                          ORDER BY created_at ASC, id ASC LIMIT 1",
                         params![target_conversation_id, sha256],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                     )
                     .optional()?;
 
-                if let Some((existing_id, existing_message_id)) = existing_asset {
-                    report.assets_deduplicated += 1;
+                if let Some((existing_id, existing_message_id, existing_rel_path, existing_size)) =
+                    existing_asset
+                {
                     if existing_message_id.is_none() {
                         if let Some(message_id) = target_message_id {
                             transaction.execute(
@@ -842,7 +867,47 @@ pub fn merge_vault(source: &Path, vault: &Vault) -> Result<MergeReport> {
                                 params![message_id, existing_id],
                             )?;
                         }
+                        report.assets_deduplicated += 1;
+                        continue;
                     }
+                    // Different message in the same conversation shares identical bytes:
+                    // reuse the on-disk file and insert a new DB row linking this message.
+                    let mime_type = if asset.mime_type.trim().is_empty() {
+                        "application/octet-stream".to_string()
+                    } else {
+                        asset.mime_type.trim().to_ascii_lowercase()
+                    };
+                    let id_taken: bool = transaction.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM assets WHERE id = ?1)",
+                        params![asset.id],
+                        |row| row.get(0),
+                    )?;
+                    let target_asset_id = if id_taken {
+                        Uuid::now_v7().to_string()
+                    } else {
+                        asset.id.clone()
+                    };
+                    transaction.execute(
+                        "INSERT INTO assets (
+                            id, conversation_id, message_id, asset_type, mime_type,
+                            original_filename, relative_path, source_url, sha256,
+                            byte_size, download_status, created_at
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'completed', ?11)",
+                        params![
+                            target_asset_id,
+                            target_conversation_id,
+                            target_message_id,
+                            asset.asset_type,
+                            mime_type,
+                            asset.original_filename,
+                            existing_rel_path,
+                            asset.source_url,
+                            sha256,
+                            existing_size,
+                            asset.created_at,
+                        ],
+                    )?;
+                    report.assets_added += 1;
                     continue;
                 }
 
