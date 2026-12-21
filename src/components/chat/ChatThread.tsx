@@ -52,23 +52,23 @@ const ROLE_STYLES: Record<
   { card: string; badge: string; icon: typeof User }
 > = {
   user: {
-    card: "border-accent/20 bg-accent/[0.055]",
+    card: "border-accent/25 bg-accent/[0.06]",
     badge: "bg-accent/15 text-accent",
     icon: User,
   },
   assistant: {
-    card: "border-white/8 bg-white/[0.035]",
-    badge: "bg-indigo-400/15 text-indigo-200",
+    card: "border-line bg-panel",
+    badge: "bg-info/15 text-info",
     icon: Bot,
   },
   system: {
-    card: "border-amber-400/20 bg-amber-400/[0.05]",
-    badge: "bg-amber-400/15 text-amber-200",
+    card: "border-warn/25 bg-warn/[0.06]",
+    badge: "bg-warn/15 text-warn",
     icon: Settings2,
   },
   tool: {
-    card: "border-violet-400/20 bg-violet-400/[0.05]",
-    badge: "bg-violet-400/15 text-violet-200",
+    card: "border-tool/25 bg-tool/[0.06]",
+    badge: "bg-tool/15 text-tool",
     icon: Wrench,
   },
 };
@@ -176,7 +176,7 @@ export function ChatThread({ detail, highlightMessageId }: ChatThreadProps) {
 
   if (detail.messages.length === 0) {
     return (
-      <div className="flex h-full items-center justify-center p-8 text-xs text-slate-500">
+      <div className="flex h-full items-center justify-center p-8 text-xs text-ink-faint">
         This conversation has no messages.
       </div>
     );
@@ -207,13 +207,13 @@ export function ChatThread({ detail, highlightMessageId }: ChatThreadProps) {
               key={message.id}
               data-message-id={message.id}
               className={cn(
-                "rounded-2xl border px-4 py-3 transition",
+                "rounded-2xl border px-4 py-3.5 shadow-sm transition",
                 style.card,
-                highlighted && "ring-2 ring-accent/60 ring-offset-2 ring-offset-vault-950",
+                highlighted && "ring-2 ring-accent/60 ring-offset-2 ring-offset-canvas",
               )}
             >
               {siblings.length > 1 ? (
-                <div className="mb-2.5 flex flex-wrap items-center gap-2 border-b border-white/8 pb-2 text-[11px] text-slate-400">
+                <div className="mb-2.5 flex flex-wrap items-center gap-2 border-b border-line pb-2 text-[11px] text-ink-muted">
                   <span className="inline-flex items-center gap-1.5">
                     <GitBranch className="size-3.5 text-accent" aria-hidden />
                     Branch {siblingIndex + 1} of {siblings.length}
@@ -221,7 +221,7 @@ export function ChatThread({ detail, highlightMessageId }: ChatThreadProps) {
                   <div className="ml-auto flex items-center gap-1">
                     <button
                       type="button"
-                      className="grid size-6 place-items-center rounded-md border border-white/10 bg-white/[0.04] text-slate-300 transition hover:bg-white/10 disabled:opacity-30"
+                      className="grid size-6 place-items-center rounded-md border border-line bg-tint text-ink-soft transition hover:bg-tint-hover disabled:opacity-30"
                       disabled={siblingIndex === 0}
                       onClick={() => {
                         const previous = siblings[siblingIndex - 1];
@@ -236,7 +236,7 @@ export function ChatThread({ detail, highlightMessageId }: ChatThreadProps) {
                     </button>
                     <button
                       type="button"
-                      className="grid size-6 place-items-center rounded-md border border-white/10 bg-white/[0.04] text-slate-300 transition hover:bg-white/10 disabled:opacity-30"
+                      className="grid size-6 place-items-center rounded-md border border-line bg-tint text-ink-soft transition hover:bg-tint-hover disabled:opacity-30"
                       disabled={siblingIndex >= siblings.length - 1}
                       onClick={() => {
                         const next = siblings[siblingIndex + 1];
@@ -268,20 +268,20 @@ export function ChatThread({ detail, highlightMessageId }: ChatThreadProps) {
                     {message.modelSlug}
                   </span>
                 ) : null}
-                <time className="ml-auto text-[10px] text-slate-500">
+                <time className="ml-auto text-[10px] text-ink-faint">
                   {formatDate(message.createdAt)}
                 </time>
               </header>
 
               {message.thinkingMarkdown ? (
-                <details className="mb-2.5 rounded-xl border border-white/8 bg-black/15">
-                  <summary className="cursor-pointer select-none px-3 py-1.5 text-[11px] font-medium text-slate-400 hover:text-slate-200">
+                <details className="mb-2.5 rounded-xl border border-line bg-field">
+                  <summary className="cursor-pointer select-none px-3 py-1.5 text-[11px] font-medium text-ink-muted hover:text-ink-strong">
                     Reasoning trace
                   </summary>
-                  <div className="border-t border-white/8 px-3 py-2.5">
+                  <div className="border-t border-line px-3 py-2.5">
                     <Markdown
                       content={message.thinkingMarkdown}
-                      className="text-xs text-slate-400"
+                      className="text-xs text-ink-muted"
                     />
                   </div>
                 </details>
@@ -290,7 +290,7 @@ export function ChatThread({ detail, highlightMessageId }: ChatThreadProps) {
               {message.contentMarkdown.trim() ? (
                 <Markdown content={message.contentMarkdown} />
               ) : message.assets.length === 0 ? (
-                <p className="text-xs italic text-slate-500">(empty message)</p>
+                <p className="text-xs italic text-ink-faint">(empty message)</p>
               ) : null}
 
               {message.assets.length > 0 ? (

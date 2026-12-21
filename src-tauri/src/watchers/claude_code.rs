@@ -87,21 +87,24 @@ struct ParsedLine {
     prepared: Vec<(usize, PreparedAssetContent)>,
 }
 
+/// Conversation-level fields that differ between Claude Code sessions and
+/// Claude Desktop's embedded Cowork/Code transcripts.
+pub(crate) struct SessionContext {
+    pub platform: Platform,
+    pub origin: &'static str,
+    pub external_id: String,
+    pub session_id: String,
+    pub fallback_label: &'static str,
+    pub initial_workspace_path: Option<String>,
+    pub project: Option<String>,
+}
+
 /// Normalize one JSONL session log into the canonical payload.
 pub fn build_payload(
     root: &Path,
     path: &Path,
 ) -> Result<(IngestConversationPayload, Vec<PreparedAsset>)> {
-    let metadata = fs::metadata(path).map_err(|error| ChatistoryError::io(path, error))?;
-    if metadata.len() > MAX_SESSION_FILE_BYTES {
-        return Err(ChatistoryError::InvalidPayload(format!(
-            "session log {} is {} bytes, above the {} byte limit",
-            path.display(),
-            metadata.len(),
-            MAX_SESSION_FILE_BYTES
-        )));
-    }
-    let contents = fs::read_to_string(path).map_err(|error| ChatistoryError::io(path, error))?;
+    let contents = read_session_file(path)?;
 
     let rel = path.strip_prefix(root).ok();
     let is_subagent = rel.is_some_and(|r| {
@@ -134,7 +137,49 @@ pub fn build_payload(
         .and_then(|relative| relative.components().next())
         .map(|component| component.as_os_str().to_string_lossy().to_string())
         .unwrap_or_default();
-    let mut workspace_path = decode_project_dir(&project_dir);
+
+    let context = SessionContext {
+        platform: Platform::ClaudeCode,
+        origin: "claude_code",
+        external_id: session_id.clone(),
+        session_id,
+        fallback_label: "Claude Code session",
+        initial_workspace_path: decode_project_dir(&project_dir),
+        project: (!project_dir.is_empty()).then_some(project_dir),
+    };
+    build_from_contents(path, &contents, context)
+}
+
+/// Normalize a Claude Desktop transcript with desktop-specific identity.
+pub(crate) fn build_payload_with(
+    path: &Path,
+    context: SessionContext,
+) -> Result<(IngestConversationPayload, Vec<PreparedAsset>)> {
+    let contents = read_session_file(path)?;
+    build_from_contents(path, &contents, context)
+}
+
+fn read_session_file(path: &Path) -> Result<String> {
+    let metadata = fs::metadata(path).map_err(|error| ChatistoryError::io(path, error))?;
+    if metadata.len() > MAX_SESSION_FILE_BYTES {
+        return Err(ChatistoryError::InvalidPayload(format!(
+            "session log {} is {} bytes, above the {} byte limit",
+            path.display(),
+            metadata.len(),
+            MAX_SESSION_FILE_BYTES
+        )));
+    }
+    fs::read_to_string(path).map_err(|error| ChatistoryError::io(path, error))
+}
+
+fn build_from_contents(
+    path: &Path,
+    contents: &str,
+    context: SessionContext,
+) -> Result<(IngestConversationPayload, Vec<PreparedAsset>)> {
+    let _ = path;
+    let session_id = context.session_id.clone();
+    let mut workspace_path = context.initial_workspace_path.clone();
     let mut saw_cwd = false;
 
     let mut summary_title: Option<String> = None;
@@ -292,7 +337,8 @@ pub fn build_payload(
 
     if parsed.is_empty() {
         return Err(ChatistoryError::InvalidPayload(format!(
-            "Claude Code session {session_id} has no messages"
+            "{} {} has no messages",
+            context.fallback_label, session_id
         )));
     }
 
@@ -378,7 +424,7 @@ pub fn build_payload(
             })
             .map(|message| truncate_title(&message.content_markdown, 80))
             .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| format!("Claude Code session {session_id}"));
+            .unwrap_or_else(|| format!("{} {}", context.fallback_label, session_id));
     }
 
     let model_slug = messages
@@ -388,19 +434,19 @@ pub fn build_payload(
     let mut metadata = Map::new();
     metadata.insert(
         "origin".to_string(),
-        Value::String("claude_code".to_string()),
+        Value::String(context.origin.to_string()),
     );
     metadata.insert("session_id".to_string(), Value::String(session_id.clone()));
-    if !project_dir.is_empty() {
-        metadata.insert("project".to_string(), Value::String(project_dir));
+    if let Some(project) = context.project.clone() {
+        metadata.insert("project".to_string(), Value::String(project));
     }
 
     Ok((
         IngestConversationPayload {
             schema_version: 1,
-            platform: Platform::ClaudeCode,
+            platform: context.platform,
             source_type: SourceType::DesktopWatcher,
-            external_id: session_id,
+            external_id: context.external_id,
             title,
             model_slug,
             workspace_path,

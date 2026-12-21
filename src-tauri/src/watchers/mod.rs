@@ -10,12 +10,16 @@
 //! per installed editor). Watchers are started when a vault is opened and stopped
 //! when it is closed, so events are never ingested into the wrong vault.
 
+pub mod antigravity;
 pub mod anythingllm;
+pub mod chatgpt_desktop;
 pub mod claude_code;
+pub mod claude_desktop;
 pub mod codex;
 pub mod common;
 pub mod continue_dev;
 pub mod cursor;
+pub mod gemini_desktop;
 pub mod jan;
 pub mod lm_studio;
 pub mod open_webui;
@@ -101,10 +105,14 @@ enum AdapterKind {
     OpenWebUi,
     Anythingllm,
     Cursor,
+    ClaudeDesktop,
+    ChatgptDesktop,
+    GeminiDesktop,
+    Antigravity,
 }
 
 impl AdapterKind {
-    const ALL: [AdapterKind; 10] = [
+    const ALL: [AdapterKind; 14] = [
         AdapterKind::OpenCode,
         AdapterKind::ClaudeCode,
         AdapterKind::Codex,
@@ -115,6 +123,10 @@ impl AdapterKind {
         AdapterKind::OpenWebUi,
         AdapterKind::Anythingllm,
         AdapterKind::Cursor,
+        AdapterKind::ClaudeDesktop,
+        AdapterKind::ChatgptDesktop,
+        AdapterKind::GeminiDesktop,
+        AdapterKind::Antigravity,
     ];
 
     fn name(self) -> &'static str {
@@ -129,6 +141,10 @@ impl AdapterKind {
             Self::OpenWebUi => "open_webui",
             Self::Anythingllm => "anythingllm",
             Self::Cursor => "cursor",
+            Self::ClaudeDesktop => "claude_desktop",
+            Self::ChatgptDesktop => "chatgpt_desktop",
+            Self::GeminiDesktop => "gemini_desktop",
+            Self::Antigravity => "antigravity",
         }
     }
 
@@ -144,6 +160,10 @@ impl AdapterKind {
             Self::OpenWebUi => roots.open_webui.iter().cloned().collect(),
             Self::Anythingllm => roots.anythingllm.iter().cloned().collect(),
             Self::Cursor => roots.cursor.iter().cloned().collect(),
+            Self::ClaudeDesktop => roots.claude_desktop.iter().cloned().collect(),
+            Self::ChatgptDesktop => roots.chatgpt_desktop.iter().cloned().collect(),
+            Self::GeminiDesktop => roots.gemini_desktop.iter().cloned().collect(),
+            Self::Antigravity => roots.antigravity.iter().cloned().collect(),
         }
     }
 
@@ -159,6 +179,10 @@ impl AdapterKind {
             Self::OpenWebUi => open_webui::is_relevant(root, path),
             Self::Anythingllm => anythingllm::is_relevant(root, path),
             Self::Cursor => cursor::is_relevant(root, path),
+            Self::ClaudeDesktop => claude_desktop::is_relevant(root, path),
+            Self::ChatgptDesktop => chatgpt_desktop::is_relevant(root, path),
+            Self::GeminiDesktop => gemini_desktop::is_relevant(root, path),
+            Self::Antigravity => antigravity::is_relevant(root, path),
         }
     }
 
@@ -174,6 +198,10 @@ impl AdapterKind {
             Self::OpenWebUi => open_webui::scan_root(vault, root),
             Self::Anythingllm => anythingllm::scan_root(vault, root),
             Self::Cursor => cursor::scan_root(vault, root),
+            Self::ClaudeDesktop => claude_desktop::scan_root(vault, root),
+            Self::ChatgptDesktop => chatgpt_desktop::scan_root(vault, root),
+            Self::GeminiDesktop => gemini_desktop::scan_root(vault, root),
+            Self::Antigravity => antigravity::scan_root(vault, root),
         }
     }
 
@@ -189,6 +217,10 @@ impl AdapterKind {
             Self::OpenWebUi => open_webui::ingest_file(vault, path),
             Self::Anythingllm => anythingllm::ingest_file(vault, path),
             Self::Cursor => cursor::ingest_file(vault, path),
+            Self::ClaudeDesktop => claude_desktop::ingest_file(vault, root, path),
+            Self::ChatgptDesktop => chatgpt_desktop::ingest_file(vault, root, path),
+            Self::GeminiDesktop => gemini_desktop::ingest_file(vault, root, path),
+            Self::Antigravity => antigravity::ingest_file(vault, root, path),
         }
     }
 }
@@ -679,7 +711,11 @@ mod tests {
         assert_eq!(AdapterKind::OpenWebUi.name(), "open_webui");
         assert_eq!(AdapterKind::Anythingllm.name(), "anythingllm");
         assert_eq!(AdapterKind::Cursor.name(), "cursor");
-        assert_eq!(AdapterKind::ALL.len(), 10);
+        assert_eq!(AdapterKind::ClaudeDesktop.name(), "claude_desktop");
+        assert_eq!(AdapterKind::ChatgptDesktop.name(), "chatgpt_desktop");
+        assert_eq!(AdapterKind::GeminiDesktop.name(), "gemini_desktop");
+        assert_eq!(AdapterKind::Antigravity.name(), "antigravity");
+        assert_eq!(AdapterKind::ALL.len(), 14);
     }
 
     #[test]
@@ -694,7 +730,11 @@ mod tests {
         .with_lm_studio(Some(PathBuf::from("/tmp/lm-studio")))
         .with_jan(Some(PathBuf::from("/tmp/Jan")))
         .with_open_webui(Some(PathBuf::from("/tmp/webui")))
-        .with_anythingllm(Some(PathBuf::from("/tmp/anythingllm")));
+        .with_anythingllm(Some(PathBuf::from("/tmp/anythingllm")))
+        .with_claude_desktop(Some(PathBuf::from("/tmp/Claude")))
+        .with_chatgpt_desktop(Some(PathBuf::from("/tmp/com.openai.chat")))
+        .with_gemini_desktop(Some(PathBuf::from("/tmp/com.google.GeminiMacOS")))
+        .with_antigravity(Some(PathBuf::from("/tmp/antigravity")));
 
         assert_eq!(
             AdapterKind::OpenCode.roots(&roots),
@@ -723,6 +763,22 @@ mod tests {
         assert_eq!(
             AdapterKind::VscodeAgents.roots(&roots),
             vec![PathBuf::from("/tmp/vscode")]
+        );
+        assert_eq!(
+            AdapterKind::ClaudeDesktop.roots(&roots),
+            vec![PathBuf::from("/tmp/Claude")]
+        );
+        assert_eq!(
+            AdapterKind::ChatgptDesktop.roots(&roots),
+            vec![PathBuf::from("/tmp/com.openai.chat")]
+        );
+        assert_eq!(
+            AdapterKind::GeminiDesktop.roots(&roots),
+            vec![PathBuf::from("/tmp/com.google.GeminiMacOS")]
+        );
+        assert_eq!(
+            AdapterKind::Antigravity.roots(&roots),
+            vec![PathBuf::from("/tmp/antigravity")]
         );
     }
 

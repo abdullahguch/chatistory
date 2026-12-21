@@ -187,7 +187,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
         nodes.push(
           <code
             key={`${keyPrefix}-c${key++}`}
-            className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[0.85em] text-accent-soft"
+            className="rounded border border-line bg-tint px-1.5 py-0.5 font-mono text-[0.85em] text-accent-soft"
           >
             {text.slice(index + 1, end)}
           </code>,
@@ -207,7 +207,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
         nodes.push(
           <span
             key={`${keyPrefix}-img${key++}`}
-            className="mx-0.5 inline-flex items-center gap-1 rounded bg-white/8 px-1.5 py-0.5 text-[0.85em] text-slate-300"
+            className="mx-0.5 inline-flex items-center gap-1 rounded bg-tint px-1.5 py-0.5 text-[0.85em] text-ink-soft"
             title={url}
           >
             Image: {alt || "attachment"}
@@ -255,7 +255,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
       if (end > index + 2) {
         flush();
         nodes.push(
-          <strong key={`${keyPrefix}-b${key++}`} className="font-semibold text-slate-100">
+          <strong key={`${keyPrefix}-b${key++}`} className="font-semibold text-ink-strong">
             {renderInline(text.slice(index + 2, end), `${keyPrefix}-b${key}-`)}
           </strong>,
         );
@@ -277,7 +277,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
         ) {
           flush();
           nodes.push(
-            <em key={`${keyPrefix}-i${key++}`} className="italic text-slate-200">
+            <em key={`${keyPrefix}-i${key++}`} className="italic text-ink-soft">
               {renderInline(text.slice(index + 1, end), `${keyPrefix}-i${key}-`)}
             </em>,
           );
@@ -292,7 +292,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
       if (end > index + 2) {
         flush();
         nodes.push(
-          <span key={`${keyPrefix}-s${key++}`} className="line-through text-slate-500">
+          <span key={`${keyPrefix}-s${key++}`} className="line-through text-ink-faint">
             {text.slice(index + 2, end)}
           </span>,
         );
@@ -323,25 +323,25 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   };
 
   return (
-    <div className="my-3 overflow-hidden rounded-xl border border-white/10 bg-[#070912]">
-      <div className="flex items-center justify-between border-b border-white/8 px-3 py-1.5">
-        <span className="font-mono text-[10px] uppercase tracking-wider text-slate-500">
+    <div className="my-3 overflow-hidden rounded-xl border border-line bg-code">
+      <div className="flex items-center justify-between border-b border-line bg-[var(--c-code-header)] px-3 py-1.5">
+        <span className="font-mono text-[10px] uppercase tracking-wider text-ink-faint">
           {language || "code"}
         </span>
         <button
           type="button"
           onClick={() => void copy()}
-          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] text-slate-400 transition hover:bg-white/8 hover:text-slate-200"
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] text-ink-muted transition hover:bg-tint-hover hover:text-ink-strong"
         >
           {copied ? (
-            <Check className="size-3 text-emerald-400" aria-hidden />
+            <Check className="size-3 text-ok" aria-hidden />
           ) : (
             <Copy className="size-3" aria-hidden />
           )}
           {copied ? "Copied" : "Copy"}
         </button>
       </div>
-      <pre className="overflow-x-auto p-3 text-[12px] leading-relaxed text-slate-200">
+      <pre className="overflow-x-auto p-3 text-[12px] leading-relaxed text-code-ink">
         <code className={`language-${language || "text"}`}>{code}</code>
       </pre>
     </div>
@@ -352,12 +352,12 @@ function Heading({ level, text, keyPrefix }: { level: number; text: string; keyP
   const children = renderInline(text, `${keyPrefix}-h`);
   const className =
     level === 1
-      ? "mt-4 mb-2 text-lg font-semibold text-slate-100 first:mt-0"
+      ? "mt-4 mb-2 text-lg font-semibold text-ink-strong first:mt-0"
       : level === 2
-        ? "mt-4 mb-2 text-base font-semibold text-slate-100 first:mt-0"
+        ? "mt-4 mb-2 text-base font-semibold text-ink-strong first:mt-0"
         : level === 3
-          ? "mt-3 mb-1.5 text-sm font-semibold text-slate-100 first:mt-0"
-          : "mt-3 mb-1.5 text-xs font-semibold uppercase tracking-wide text-slate-200 first:mt-0";
+          ? "mt-3 mb-1.5 text-sm font-semibold text-ink-strong first:mt-0"
+          : "mt-3 mb-1.5 text-xs font-semibold uppercase tracking-wide text-ink first:mt-0";
 
   switch (level) {
     case 1:
@@ -379,7 +379,7 @@ export function Markdown({ content, className }: MarkdownProps) {
   const blocks = parseBlocks(content);
 
   return (
-    <div className={cn("text-sm leading-relaxed text-slate-200", className)}>
+    <div className={cn("text-sm leading-relaxed text-ink-soft", className)}>
       {blocks.map((block, index) => {
         const key = `block-${index}`;
         switch (block.type) {
@@ -388,19 +388,19 @@ export function Markdown({ content, className }: MarkdownProps) {
           case "heading":
             return <Heading key={key} level={block.level} text={block.text} keyPrefix={key} />;
           case "hr":
-            return <hr key={key} className="my-4 border-white/10" />;
+            return <hr key={key} className="my-4 border-line" />;
           case "quote":
             return (
               <blockquote
                 key={key}
-                className="my-2 border-l-2 border-accent/50 pl-3 text-slate-300 italic"
+                className="my-2 border-l-2 border-accent/50 pl-3 text-ink-muted italic"
               >
                 {renderInline(block.text, key)}
               </blockquote>
             );
           case "ul":
             return (
-              <ul key={key} className="my-2 list-disc space-y-1 pl-5 marker:text-slate-500">
+              <ul key={key} className="my-2 list-disc space-y-1 pl-5 marker:text-ink-faint">
                 {block.items.map((item, itemIndex) => (
                   <li key={`${key}-${itemIndex}`}>{renderInline(item, `${key}-${itemIndex}`)}</li>
                 ))}
@@ -408,7 +408,7 @@ export function Markdown({ content, className }: MarkdownProps) {
             );
           case "ol":
             return (
-              <ol key={key} className="my-2 list-decimal space-y-1 pl-5 marker:text-slate-500">
+              <ol key={key} className="my-2 list-decimal space-y-1 pl-5 marker:text-ink-faint">
                 {block.items.map((item, itemIndex) => (
                   <li key={`${key}-${itemIndex}`}>{renderInline(item, `${key}-${itemIndex}`)}</li>
                 ))}
@@ -416,14 +416,14 @@ export function Markdown({ content, className }: MarkdownProps) {
             );
           case "table":
             return (
-              <div key={key} className="my-3 overflow-x-auto rounded-xl border border-white/10">
+              <div key={key} className="my-3 overflow-x-auto rounded-xl border border-line">
                 <table className="w-full border-collapse text-left text-xs">
-                  <thead className="bg-white/[0.05] text-slate-200">
+                  <thead className="bg-tint text-ink">
                     <tr>
                       {block.headers.map((header, cellIndex) => (
                         <th
                           key={`${key}-h-${cellIndex}`}
-                          className="border-b border-white/10 px-3 py-2 font-semibold"
+                          className="border-b border-line px-3 py-2 font-semibold"
                         >
                           {renderInline(header, `${key}-h-${cellIndex}`)}
                         </th>
@@ -434,12 +434,12 @@ export function Markdown({ content, className }: MarkdownProps) {
                     {block.rows.map((row, rowIndex) => (
                       <tr
                         key={`${key}-r-${rowIndex}`}
-                        className="border-b border-white/6 last:border-b-0 odd:bg-white/[0.015]"
+                        className="border-b border-line last:border-b-0 odd:bg-tint/60"
                       >
                         {block.headers.map((_, cellIndex) => (
                           <td
                             key={`${key}-r-${rowIndex}-c-${cellIndex}`}
-                            className="px-3 py-1.5 text-slate-300"
+                            className="px-3 py-1.5 text-ink-soft"
                           >
                             {renderInline(row[cellIndex] ?? "", `${key}-r-${rowIndex}-c-${cellIndex}`)}
                           </td>

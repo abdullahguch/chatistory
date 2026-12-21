@@ -66,15 +66,15 @@ export function ConversationReader({
 
   if (!conversationId) {
     return (
-      <section className="flex min-w-0 flex-1 items-center justify-center bg-vault-950/30 p-8">
+      <section className="flex min-w-0 flex-1 items-center justify-center bg-surface/25 p-8">
         <div className="max-w-sm text-center">
-          <div className="mx-auto grid size-14 place-items-center rounded-2xl border border-white/8 bg-white/[0.035] text-accent">
+          <div className="mx-auto grid size-14 place-items-center rounded-2xl border border-line bg-tint text-accent">
             <MessagesSquare className="size-6" aria-hidden />
           </div>
-          <h2 className="mt-4 text-base font-semibold text-slate-100">
+          <h2 className="mt-4 text-base font-semibold text-ink-strong">
             Choose a conversation
           </h2>
-          <p className="mt-2 text-xs leading-relaxed text-slate-400">
+          <p className="mt-2 text-xs leading-relaxed text-ink-muted">
             Pick a chat on the left or search across your archive with full-text
             search. Branches, reasoning traces and media stay inside your local
             vault.
@@ -85,13 +85,13 @@ export function ConversationReader({
   }
 
   return (
-    <section className="flex min-w-0 flex-1 flex-col bg-vault-950/30">
-      <header className="shrink-0 border-b border-white/8 bg-vault-900/50 px-5 py-3.5">
+    <section className="flex min-w-0 flex-1 flex-col bg-surface/25">
+      <header className="shrink-0 border-b border-line bg-surface/70 px-5 py-3.5 backdrop-blur-sm">
         {detail ? (
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="truncate text-base font-semibold text-slate-50">
+                <h1 className="truncate text-base font-semibold text-ink-strong">
                   {detail.title || "Untitled"}
                 </h1>
                 <span className="vault-chip py-0.5 text-[10px]">
@@ -103,13 +103,13 @@ export function ConversationReader({
                   </span>
                 ) : null}
               </div>
-              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-faint">
                 <span>{formatCount(detail.messages.length)} messages</span>
                 <span>Updated {formatDate(detail.updatedAt)}</span>
                 <span className="capitalize">{detail.sourceType.replace(/_/g, " ")}</span>
                 {detail.workspacePath ? (
                   <span
-                    className="inline-flex max-w-[320px] items-center gap-1 truncate font-mono text-[10px] text-slate-500"
+                    className="inline-flex max-w-[320px] items-center gap-1 truncate font-mono text-[10px] text-ink-faint"
                     title={detail.workspacePath}
                   >
                     <FolderGit2 className="size-3 shrink-0" aria-hidden />
@@ -139,21 +139,21 @@ export function ConversationReader({
 
       <div className="min-h-0 flex-1 overflow-hidden flex flex-col">
         {error && detail ? (
-          <div className="mx-5 mt-3 flex items-start gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-100">
+          <div className="mx-5 mt-3 flex items-start gap-2 rounded-xl border border-warn/25 bg-warn/10 px-3 py-2 text-[11px] text-warn">
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
             <span>Refresh failed: {error}</span>
           </div>
         ) : null}
         {error && !detail ? (
-          <div className="m-5 flex items-start gap-2 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-200">
+          <div className="m-5 flex items-start gap-2 rounded-xl border border-danger/25 bg-danger/10 px-3 py-2.5 text-xs text-danger">
             <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
             <div>
               <p className="font-medium">Could not load this conversation</p>
-              <p className="mt-0.5 text-rose-200/80">{error}</p>
+              <p className="mt-0.5 text-danger/80">{error}</p>
             </div>
           </div>
         ) : !detail && loading ? (
-          <div className="flex h-full items-center justify-center gap-2 text-xs text-slate-400">
+          <div className="flex h-full items-center justify-center gap-2 text-xs text-ink-muted">
             <Loader2 className="size-4 animate-spin" aria-hidden />
             Loading conversation…
           </div>

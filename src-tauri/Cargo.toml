@@ -1,6 +1,6 @@
 [package]
 name = "chatistory"
-version = "0.2.4"
+version = "0.2.5"
 description = "Local-first, privacy-preserving AI conversation vault"
 authors = ["Chatistory"]
 edition = "2021"
@@ -19,6 +19,7 @@ axum = "0.8"
 getrandom = "0.3"
 notify = "8.2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

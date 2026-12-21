@@ -20,6 +20,11 @@ stopped by `vault_close` / the Tauri `RunEvent::Exit` hook.
 | `jan` | macOS: `~/Library/Application Support/Jan/data`; Linux: `$XDG_DATA_HOME/Jan/data` or `~/jan/data`; Windows: `%APPDATA%/Jan/data` | `JAN_DATA_DIR` | `desktop_watcher` |
 | `open_webui` | `~/.open-webui` / `~/open-webui` when it holds `webui.db` | `CHATISTORY_OPEN_WEBUI_DATA_DIR`, `OPEN_WEBUI_DATA_DIR` | `desktop_watcher` |
 | `anythingllm` | macOS: `~/Library/Application Support/anythingllm-desktop/storage`; Linux: `$XDG_CONFIG_HOME/anythingllm-desktop/storage`; Windows: `%APPDATA%/anythingllm-desktop/storage` | `ANYTHINGLLM_STORAGE_DIR` | `desktop_watcher` |
+| `cursor` | macOS: `~/Library/Application Support/Cursor/User`; Linux: `$XDG_CONFIG_HOME/Cursor/User`; Windows: `%APPDATA%/Cursor/User` (contains `globalStorage/state.vscdb` and workspace DBs) | `CHATISTORY_CURSOR_DIR` | `desktop_watcher` |
+| `claude_desktop` | macOS: `~/Library/Application Support/Claude`; Linux: `$XDG_CONFIG_HOME/Claude` or `~/.config/Claude`; Windows: `%APPDATA%/Claude` | `CHATISTORY_CLAUDE_DESKTOP_DIR`, `CLAUDE_DESKTOP_DIR` | `desktop_watcher` |
+| `chatgpt_desktop` | macOS: `~/Library/Application Support/com.openai.chat`; Linux: `$XDG_CONFIG_HOME/com.openai.chat` or `~/.config/com.openai.chat`; Windows: `%APPDATA%/com.openai.chat` | `CHATISTORY_CHATGPT_DESKTOP_DIR`, `CHATGPT_DESKTOP_DIR` | `desktop_watcher` |
+| `gemini_desktop` | macOS: `~/Library/Caches/com.google.GeminiMacOS`; Linux: `$XDG_CACHE_HOME/com.google.GeminiMacOS` or `~/.cache/com.google.GeminiMacOS`; Windows: `%LOCALAPPDATA%/com.google.GeminiMacOS` | `CHATISTORY_GEMINI_DESKTOP_DIR`, `GEMINI_DESKTOP_CACHE_DIR` | warning only (no ingestion) |
+| `antigravity` | `~/.gemini/antigravity` (`brain/` transcripts and `conversation_summaries.db`) | `CHATISTORY_ANTIGRAVITY_DIR`, `ANTIGRAVITY_DIR` | `desktop_watcher` |
 
 Behaviour:
 
@@ -28,8 +33,12 @@ Behaviour:
   `**/*.jsonl` for Claude Code and Codex, `sessions/*.json` for Continue.dev,
   `<extension>/tasks/<task>/api_conversation_history.json` / `ui_messages.json` for the
   VS Code agents, `conversations/**/*.conversation.json` for LM Studio,
-  `threads/<id>/{thread.json,messages.jsonl}` for Jan, and `webui.db*` /
-  `anythingllm.db*` for the SQLite sources).
+  `threads/<id>/{thread.json,messages.jsonl}` for Jan, `webui.db*` /
+  `anythingllm.db*` for the SQLite sources, `state.vscdb*` for Cursor,
+  JSONL transcripts under `local-agent-mode-sessions/` and
+  `claude-code-sessions/` (excluding `audit.jsonl`) for Claude Desktop,
+  `conversations-*/**/*.{json,data}` for ChatGPT Desktop, and
+  `brain/*/.system_generated/logs/transcript*.jsonl` for Antigravity).
 - An adapter may resolve several roots: `vscode_agents` watches every installed editor at once
   and reports the joined list, while the other adapters currently resolve a single root.
 - Changes are debounced (~350 ms) and collapsed to one re-ingest per affected session/file,
@@ -47,6 +56,10 @@ Behaviour:
   running flag, processed files, conversations/messages ingested, last event time and last error.
 - Errors are isolated per session/file; a malformed JSONL line, part file or database row never
   stops the watcher or affects other sessions.
+- Desktop app adapters run the same initial scan on startup, live `notify` follow-up while the
+  app writes, and status/error reporting as the coding-tool adapters. Claude Desktop, ChatGPT
+  Desktop (plaintext or with a local key) and Antigravity ingest automatically; Gemini Desktop's
+  encrypted cache is detected and surfaced as an actionable warning instead (see below).
 
 ### Normalization notes
 
@@ -110,6 +123,54 @@ Behaviour:
   `workspace_threads` are separate conversations and use their name as title (otherwise the
   workspace name). `response` is a JSON string with `text`, `sources[]` (rendered as a
   **Sources** list), `metrics.model` and optional `attachments`.
+- **Claude Desktop**: shares the Claude Code JSONL parser. Scans `local-agent-mode-sessions/` and
+  `claude-code-sessions/` under the Claude app data root for `**/.claude/projects/<slug>/*.jsonl`
+  transcripts; `audit.jsonl` files are ignored. A top-level transcript uses
+  `claude-desktop:<file stem>` as `external_id`; a subagent transcript under `subagents/` is
+  namespaced with its app-data-relative path (`claude-desktop:<relative path>`) so equal file
+  stems in different sessions never collide. `uuid`/`parentUuid` preserve branches and sidechains,
+  `thinking` blocks become `thinking_markdown`, `tool_use`/`tool_result` render as fenced blocks,
+  and inline images are stored as vault assets. `origin` is `claude_desktop` and `platform` is
+  `claude`. This captures Claude Desktop's Claude Code / Cowork-style task sessions stored as
+  JSONL (not the app's web IndexedDB cache).
+- **ChatGPT Desktop**: scans native conversation files directly inside `conversations-*` profile
+  folders. v1 profiles (`conversations-*`) are plaintext `.json`/`.data`; v2/v3 profiles
+  (`conversations-v2-*`, `conversations-v3-*`) are AES-256-GCM ciphertext with a 12-byte nonce
+  prefix, ciphertext and 16-byte authentication tag. The key is never derived from app data; it
+  must be supplied by the user as base64-encoded 32 bytes in `CHATGPT_ENCRYPTION_KEY`, or as a raw
+  32-byte key file at `CHATGPT_ENCRYPTION_KEY_FILE`, `~/.config/cass/chatgpt_key.bin`,
+  `~/.cass/chatgpt_key.bin`, `$XDG_CONFIG_HOME/cass/chatgpt_key.bin` or (macOS)
+  `~/Library/Application Support/cass/chatgpt_key.bin`. Key files must be regular non-symlink
+  files with no group/other permission bits (`0600`/`0400`). Encrypted files without a key are
+  reported in watcher status with setup guidance instead of being skipped silently; a wrong key
+  reports a per-file decryption error. Parsing is shared with the bulk ChatGPT importer: `mapping`
+  DAGs and flat `messages[]` files are both supported, re-tagged for `desktop_watcher` with
+  `origin: chatgpt_desktop` and a profile-derived fallback external id. Files are capped at
+  256 MiB.
+- **Antigravity**: reads `brain/<conversation_id>/.system_generated/logs/transcript.jsonl` and
+  ignores the expanded sibling `transcript_full.jsonl` while the primary exists (falling back to
+  it when missing). Conversation metadata (`title`, `parent_conversation_id`, `agent_name`,
+  `workspace_uris`, `summary_status`) is enriched from a read-only snapshot of
+  `conversation_summaries.db`. Step types map to canonical roles: `USER_INPUT` → `user` with
+  `<USER_REQUEST>` extracted and metadata/settings wrappers stripped; `PLANNER_RESPONSE` →
+  `assistant` carrying `thinking` and fenced `tool_calls`; `GENERIC` → `assistant` with
+  content/error/exit-code fallback; `SYSTEM_MESSAGE` → `system`; `ERROR_MESSAGE` → `system`;
+  `CHECKPOINT` → `system` compaction summary. Duplicate `step_index` values indicate a rewind or
+  branch: each message id is `antigravity:<conversation_id>:step-<step_index>` and later
+  occurrences get `-<occurrence>`; each step's parent is the most recent message at the highest
+  step below it, so both the original and rewound branches stay attached to the shared fork.
+  `media[]` entries with `file://` URIs are attached as local vault assets (missing paths are
+  skipped without dropping the message) with their supplied MIME type. `platform` is `gemini`,
+  `origin` is `antigravity`; the title falls back from the summary title to the first user prompt
+  (truncated to 80 chars), then `<parent title> (<agent>)`, then `Antigravity <agent> conversation`
+  / `Antigravity conversation <id>`. `model_slug` comes from the first step that carries `model`.
+- **Gemini Desktop**: the app stores account conversations in encrypted `ChatInfo2.store` files
+  under its cache directory (`~/Library/Caches/com.google.GeminiMacOS/...`). On macOS the
+  decryption key lives in Keychain behind an ACL restricted to `/Applications/Gemini.app`, so
+  Chatistory does **not** bypass that ACL or ingest the cache. Instead the watcher detects
+  `ChatInfo2.store` files (up to 6 levels deep) and reports a clear watcher-status warning with
+  the count and explanation; plaintext Gemini-family transcripts are captured by the Antigravity
+  adapter, and Google Takeout exports remain available through the bulk Gemini importer.
 - **Cherry Studio**: import-only (no stable live store across versions). Accepts a v1–v5 backup
   ZIP/`data.json` (`indexedDB.topics`, `messages`/`message_blocks` of `main_text`, `code`,
   `thinking`, `error`, `image`, `citation`, and `files` with `base64`/`content`), or a v2 SQLite

@@ -3,7 +3,10 @@
 //! Environment overrides (`OPENCODE_DATA_DIR`, `XDG_DATA_HOME`,
 //! `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `CONTINUE_GLOBAL_DIR`) let tests and power
 //! users relocate the stores. `CHATISTORY_VSCODE_GLOBAL_STORAGE` may point at one
-//! or more `globalStorage` directories for editor-hosted agents.
+//! or more `globalStorage` directories for editor-hosted agents. Desktop AI apps
+//! can be relocated with `CHATISTORY_CLAUDE_DESKTOP_DIR`,
+//! `CHATISTORY_CHATGPT_DESKTOP_DIR`, `CHATISTORY_GEMINI_DESKTOP_DIR` and
+//! `CHATISTORY_ANTIGRAVITY_DIR` (or `ANTIGRAVITY_DIR`).
 
 use std::path::PathBuf;
 
@@ -32,6 +35,17 @@ pub struct WatcherRoots {
     /// Cursor `User` directory containing `globalStorage/state.vscdb` and
     /// `workspaceStorage/*/state.vscdb`.
     pub cursor: Option<PathBuf>,
+    /// Claude Desktop app data directory containing `local-agent-mode-sessions/`
+    /// and `claude-code-sessions/`.
+    pub claude_desktop: Option<PathBuf>,
+    /// ChatGPT Desktop app data directory containing `conversations-*` profiles.
+    pub chatgpt_desktop: Option<PathBuf>,
+    /// Gemini Desktop cache directory searched for encrypted `ChatInfo2.store`
+    /// databases (detection only).
+    pub gemini_desktop: Option<PathBuf>,
+    /// Antigravity data directory containing `brain/` transcripts and
+    /// `conversation_summaries.db`.
+    pub antigravity: Option<PathBuf>,
 }
 
 impl WatcherRoots {
@@ -48,6 +62,10 @@ impl WatcherRoots {
             anythingllm: default_anythingllm_root(),
             jan: default_jan_root(),
             cursor: default_cursor_root(),
+            claude_desktop: default_claude_desktop_root(),
+            chatgpt_desktop: default_chatgpt_desktop_root(),
+            gemini_desktop: default_gemini_desktop_root(),
+            antigravity: default_antigravity_root(),
         }
     }
 
@@ -64,6 +82,10 @@ impl WatcherRoots {
             anythingllm: None,
             jan: None,
             cursor: None,
+            claude_desktop: None,
+            chatgpt_desktop: None,
+            gemini_desktop: None,
+            antigravity: None,
         }
     }
 
@@ -112,6 +134,30 @@ impl WatcherRoots {
     /// Attach an explicit Jan data directory.
     pub fn with_jan(mut self, jan: Option<PathBuf>) -> Self {
         self.jan = jan;
+        self
+    }
+
+    /// Attach an explicit Claude Desktop app data directory.
+    pub fn with_claude_desktop(mut self, claude_desktop: Option<PathBuf>) -> Self {
+        self.claude_desktop = claude_desktop;
+        self
+    }
+
+    /// Attach an explicit ChatGPT Desktop app data directory.
+    pub fn with_chatgpt_desktop(mut self, chatgpt_desktop: Option<PathBuf>) -> Self {
+        self.chatgpt_desktop = chatgpt_desktop;
+        self
+    }
+
+    /// Attach an explicit Gemini Desktop cache directory.
+    pub fn with_gemini_desktop(mut self, gemini_desktop: Option<PathBuf>) -> Self {
+        self.gemini_desktop = gemini_desktop;
+        self
+    }
+
+    /// Attach an explicit Antigravity data directory.
+    pub fn with_antigravity(mut self, antigravity: Option<PathBuf>) -> Self {
+        self.antigravity = antigravity;
         self
     }
 }
@@ -395,6 +441,69 @@ fn default_jan_root() -> Option<PathBuf> {
     candidates.into_iter().next()
 }
 
+fn default_claude_desktop_root() -> Option<PathBuf> {
+    if let Some(explicit) = non_empty_env("CHATISTORY_CLAUDE_DESKTOP_DIR")
+        .or_else(|| non_empty_env("CLAUDE_DESKTOP_DIR"))
+    {
+        return Some(explicit);
+    }
+
+    if cfg!(target_os = "macos") {
+        return home_dir().map(|home| home.join("Library/Application Support/Claude"));
+    }
+    if cfg!(target_os = "windows") {
+        return non_empty_env("APPDATA").map(|app_data| app_data.join("Claude"));
+    }
+    let config_home =
+        non_empty_env("XDG_CONFIG_HOME").or_else(|| home_dir().map(|home| home.join(".config")));
+    config_home.map(|config| config.join("Claude"))
+}
+
+fn default_chatgpt_desktop_root() -> Option<PathBuf> {
+    if let Some(explicit) = non_empty_env("CHATISTORY_CHATGPT_DESKTOP_DIR")
+        .or_else(|| non_empty_env("CHATGPT_DESKTOP_DIR"))
+    {
+        return Some(explicit);
+    }
+
+    if cfg!(target_os = "macos") {
+        return home_dir().map(|home| home.join("Library/Application Support/com.openai.chat"));
+    }
+    if cfg!(target_os = "windows") {
+        return non_empty_env("APPDATA").map(|app_data| app_data.join("com.openai.chat"));
+    }
+    let config_home =
+        non_empty_env("XDG_CONFIG_HOME").or_else(|| home_dir().map(|home| home.join(".config")));
+    config_home.map(|config| config.join("com.openai.chat"))
+}
+
+fn default_gemini_desktop_root() -> Option<PathBuf> {
+    if let Some(explicit) = non_empty_env("CHATISTORY_GEMINI_DESKTOP_DIR")
+        .or_else(|| non_empty_env("GEMINI_DESKTOP_CACHE_DIR"))
+    {
+        return Some(explicit);
+    }
+
+    if cfg!(target_os = "macos") {
+        return home_dir().map(|home| home.join("Library/Caches/com.google.GeminiMacOS"));
+    }
+    if cfg!(target_os = "windows") {
+        return non_empty_env("LOCALAPPDATA").map(|local| local.join("com.google.GeminiMacOS"));
+    }
+    let cache_home =
+        non_empty_env("XDG_CACHE_HOME").or_else(|| home_dir().map(|home| home.join(".cache")));
+    cache_home.map(|cache| cache.join("com.google.GeminiMacOS"))
+}
+
+fn default_antigravity_root() -> Option<PathBuf> {
+    if let Some(explicit) =
+        non_empty_env("CHATISTORY_ANTIGRAVITY_DIR").or_else(|| non_empty_env("ANTIGRAVITY_DIR"))
+    {
+        return Some(explicit);
+    }
+    home_dir().map(|home| home.join(".gemini/antigravity"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,6 +543,10 @@ mod tests {
         assert!(roots.open_webui.is_none());
         assert!(roots.anythingllm.is_none());
         assert!(roots.jan.is_none());
+        assert!(roots.claude_desktop.is_none());
+        assert!(roots.chatgpt_desktop.is_none());
+        assert!(roots.gemini_desktop.is_none());
+        assert!(roots.antigravity.is_none());
     }
 
     #[test]
@@ -442,7 +555,11 @@ mod tests {
             .with_lm_studio(Some(PathBuf::from("/tmp/lm-studio")))
             .with_open_webui(Some(PathBuf::from("/tmp/open-webui")))
             .with_anythingllm(Some(PathBuf::from("/tmp/anythingllm/storage")))
-            .with_jan(Some(PathBuf::from("/tmp/Jan/data")));
+            .with_jan(Some(PathBuf::from("/tmp/Jan/data")))
+            .with_claude_desktop(Some(PathBuf::from("/tmp/Claude")))
+            .with_chatgpt_desktop(Some(PathBuf::from("/tmp/com.openai.chat")))
+            .with_gemini_desktop(Some(PathBuf::from("/tmp/com.google.GeminiMacOS")))
+            .with_antigravity(Some(PathBuf::from("/tmp/antigravity")));
         assert_eq!(roots.lm_studio, Some(PathBuf::from("/tmp/lm-studio")));
         assert_eq!(roots.open_webui, Some(PathBuf::from("/tmp/open-webui")));
         assert_eq!(
@@ -450,6 +567,16 @@ mod tests {
             Some(PathBuf::from("/tmp/anythingllm/storage"))
         );
         assert_eq!(roots.jan, Some(PathBuf::from("/tmp/Jan/data")));
+        assert_eq!(roots.claude_desktop, Some(PathBuf::from("/tmp/Claude")));
+        assert_eq!(
+            roots.chatgpt_desktop,
+            Some(PathBuf::from("/tmp/com.openai.chat"))
+        );
+        assert_eq!(
+            roots.gemini_desktop,
+            Some(PathBuf::from("/tmp/com.google.GeminiMacOS"))
+        );
+        assert_eq!(roots.antigravity, Some(PathBuf::from("/tmp/antigravity")));
     }
 
     #[test]

@@ -66,12 +66,12 @@ export function ArchivePanel({ vaultOpen, onMerged }: ArchivePanelProps) {
     <section className="vault-card p-6">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h2 className="flex items-center gap-2 text-base font-semibold text-slate-100">
+          <h2 className="flex items-center gap-2 text-base font-semibold text-ink-strong">
             <Archive className="size-4 text-accent" aria-hidden />
             Portable vault archive
           </h2>
-          <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-400">
-            Export a self-contained <code className="text-slate-300">.aivault</code>{" "}
+          <p className="mt-1 max-w-2xl text-xs leading-relaxed text-ink-muted">
+            Export a self-contained <code className="rounded bg-tint px-1 py-0.5 font-mono text-[11px] text-ink-soft">.aivault</code>{" "}
             ZIP (database + metadata + media) or merge another archive or vault folder
             into the open vault. Merging is deterministic and safe to repeat.
           </p>
@@ -83,8 +83,8 @@ export function ArchivePanel({ vaultOpen, onMerged }: ArchivePanelProps) {
       </div>
 
       <div className="mt-5 grid gap-5 lg:grid-cols-2">
-        <div className="rounded-xl border border-white/8 bg-black/15 p-4">
-          <h3 className="text-[11px] font-medium uppercase tracking-[0.12em] text-slate-500">
+        <div className="rounded-xl border border-line bg-field p-4">
+          <h3 className="text-[11px] font-medium uppercase tracking-[0.12em] text-ink-faint">
             Export current vault
           </h3>
           <form
@@ -115,26 +115,26 @@ export function ArchivePanel({ vaultOpen, onMerged }: ArchivePanelProps) {
               {exporting ? "Exporting…" : "Export"}
             </button>
           </form>
-          <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
-            The destination gets a <code className="text-slate-400">.aivault</code>{" "}
+          <p className="mt-2 text-[11px] leading-relaxed text-ink-faint">
+            The destination gets a <code className="rounded bg-tint px-1 py-0.5 font-mono text-[11px] text-ink-soft">.aivault</code>{" "}
             suffix automatically when no extension is given.
           </p>
 
           {exportError ? (
-            <div className="mt-3 flex items-start gap-2 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-100">
+            <div className="mt-3 flex items-start gap-2 rounded-xl border border-danger/25 bg-danger/10 px-3 py-2 text-xs text-danger">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
               <span>{exportError}</span>
             </div>
           ) : null}
 
           {exportReport ? (
-            <div className="mt-3 rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-3 py-2.5 text-[11px] text-slate-300">
-              <p className="flex items-center gap-2 font-medium text-emerald-100">
+            <div className="mt-3 rounded-xl border border-ok/25 bg-ok/[0.07] px-3 py-2.5 text-[11px] text-ink-soft">
+              <p className="flex items-center gap-2 font-medium text-ok">
                 <CheckCircle2 className="size-3.5" aria-hidden />
                 Archive written ({formatBytes(exportReport.bytes)})
               </p>
               <p
-                className="mt-1 truncate font-mono text-[10px] text-slate-500"
+                className="mt-1 truncate font-mono text-[10px] text-ink-faint"
                 title={exportReport.path}
               >
                 {exportReport.path}
@@ -148,8 +148,8 @@ export function ArchivePanel({ vaultOpen, onMerged }: ArchivePanelProps) {
           ) : null}
         </div>
 
-        <div className="rounded-xl border border-white/8 bg-black/15 p-4">
-          <h3 className="text-[11px] font-medium uppercase tracking-[0.12em] text-slate-500">
+        <div className="rounded-xl border border-line bg-field p-4">
+          <h3 className="text-[11px] font-medium uppercase tracking-[0.12em] text-ink-faint">
             Merge archive or vault folder
           </h3>
           <form
@@ -180,21 +180,21 @@ export function ArchivePanel({ vaultOpen, onMerged }: ArchivePanelProps) {
               {merging ? "Merging…" : "Merge"}
             </button>
           </form>
-          <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
+          <p className="mt-2 text-[11px] leading-relaxed text-ink-faint">
             Conversations match by platform and external ID; messages keep their
             parent branches, and assets are verified by SHA-256 before copying.
           </p>
 
           {mergeError ? (
-            <div className="mt-3 flex items-start gap-2 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-100">
+            <div className="mt-3 flex items-start gap-2 rounded-xl border border-danger/25 bg-danger/10 px-3 py-2 text-xs text-danger">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
               <span>{mergeError}</span>
             </div>
           ) : null}
 
           {mergeReport ? (
-            <div className="mt-3 rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-3 py-2.5 text-[11px] text-slate-300">
-              <p className="flex items-center gap-2 font-medium text-emerald-100">
+            <div className="mt-3 rounded-xl border border-ok/25 bg-ok/[0.07] px-3 py-2.5 text-[11px] text-ink-soft">
+              <p className="flex items-center gap-2 font-medium text-ok">
                 <CheckCircle2 className="size-3.5" aria-hidden />
                 Merge finished
               </p>
@@ -209,12 +209,12 @@ export function ArchivePanel({ vaultOpen, onMerged }: ArchivePanelProps) {
                 <span>Skipped: {mergeReport.skipped}</span>
               </div>
               {mergeReport.warnings.length > 0 ? (
-                <details className="mt-2 text-[11px] text-amber-100">
+                <details className="mt-2 text-[11px] text-warn">
                   <summary className="cursor-pointer select-none">
                     {mergeReport.warnings.length} warning
                     {mergeReport.warnings.length === 1 ? "" : "s"}
                   </summary>
-                  <ul className="mt-1 max-h-32 space-y-1 overflow-y-auto font-mono text-[10px] text-amber-200/80">
+                  <ul className="mt-1 max-h-32 space-y-1 overflow-y-auto font-mono text-[10px] text-warn/80">
                     {mergeReport.warnings.map((warning, index) => (
                       <li key={index}>{warning}</li>
                     ))}

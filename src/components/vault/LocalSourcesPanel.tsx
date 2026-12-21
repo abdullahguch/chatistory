@@ -32,6 +32,11 @@ const ADAPTER_LABELS: Record<string, string> = {
   jan: "Jan",
   open_webui: "Open WebUI",
   anythingllm: "AnythingLLM",
+  cursor: "Cursor",
+  claude_desktop: "Claude Desktop",
+  chatgpt_desktop: "ChatGPT Desktop",
+  gemini_desktop: "Gemini Desktop",
+  antigravity: "Antigravity",
 };
 
 const PLATFORMS = [
@@ -87,17 +92,19 @@ export function LocalSourcesPanel({
     <section className="vault-card p-6">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h2 className="flex items-center gap-2 text-base font-semibold text-slate-100">
+          <h2 className="flex items-center gap-2 text-base font-semibold text-ink-strong">
             <FolderInput className="size-4 text-accent" aria-hidden />
             Local sources
           </h2>
-          <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-400">
+          <p className="mt-1 max-w-2xl text-xs leading-relaxed text-ink-muted">
             Live file watchers ingest OpenCode, Claude Code, Codex CLI, Continue.dev,
-            Cline/Roo/Kilo tasks, LM Studio chats, Jan threads, Open WebUI and
-            AnythingLLM conversations as they change. Bulk import ChatGPT, Claude,
-            Gemini Takeout, Aider histories, Continue stores, Chatbox and Cursor
-            history, local AI app data and generic markdown/JSON logs without
-            uploading anything off this machine.
+            Cline/Roo/Kilo tasks, LM Studio chats, Jan threads, Open WebUI, AnythingLLM,
+            Cursor, Claude Desktop, ChatGPT Desktop (encrypted profiles need a local
+            key), Antigravity and plaintext Gemini-family sessions as they change.
+            Gemini Desktop's encrypted cache is detected and reported with guidance.
+            Bulk import ChatGPT, Claude, Gemini Takeout, Aider histories, Continue
+            stores, Chatbox and Cursor history, local AI app data and generic
+            markdown/JSON logs without uploading anything off this machine.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -125,18 +132,18 @@ export function LocalSourcesPanel({
 
       <div className="mt-5 space-y-4">
         <div>
-          <h3 className="text-[11px] font-medium uppercase tracking-[0.12em] text-slate-500">
+          <h3 className="text-[11px] font-medium uppercase tracking-[0.12em] text-ink-faint">
             File watchers
           </h3>
           {watchers?.error ? (
-            <div className="mt-2 flex items-start gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
+            <div className="mt-2 flex items-start gap-2 rounded-xl border border-warn/25 bg-warn/10 px-3 py-2 text-xs text-warn">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
               <span>{watchers.error}</span>
             </div>
           ) : null}
 
           {!vaultOpen ? (
-            <p className="mt-2 text-xs text-slate-400">
+            <p className="mt-2 text-xs text-ink-muted">
               Open a vault to start watching local sessions.
             </p>
           ) : watchers && watchers.watchers.length > 0 ? (
@@ -144,39 +151,42 @@ export function LocalSourcesPanel({
               {watchers.watchers.map((watcher) => (
                 <div
                   key={watcher.adapter}
-                  className="rounded-xl border border-white/8 bg-black/20 px-3 py-2.5"
+                  className="rounded-xl border border-line bg-field px-3 py-2.5"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <p className="text-xs font-medium text-slate-200">
+                    <p className="text-xs font-medium text-ink">
                       {ADAPTER_LABELS[watcher.adapter] ?? watcher.adapter}
                     </p>
                     <span
                       className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
                         watcher.running
-                          ? "bg-emerald-500/15 text-emerald-200"
-                          : "bg-amber-500/15 text-amber-100"
+                          ? "bg-ok/15 text-ok"
+                          : "bg-warn/15 text-warn"
                       }`}
                     >
                       <span
                         className={`size-1.5 rounded-full ${
-                          watcher.running ? "bg-emerald-400" : "bg-amber-400"
+                          watcher.running ? "bg-ok" : "bg-warn"
                         }`}
                       />
                       {watcher.running ? "Watching" : "Waiting"}
                     </span>
                   </div>
                   <p
-                    className="mt-1 truncate font-mono text-[10px] text-slate-500"
+                    className="mt-1 truncate font-mono text-[10px] text-ink-faint"
                     title={watcher.root ?? ""}
                   >
                     {watcher.root ?? "No session directory resolved"}
                   </p>
-                  <p className="mt-2 text-[11px] text-slate-400">
+                  <p className="mt-2 text-[11px] text-ink-muted">
                     {watcher.conversationsIngested} conversations ·{" "}
                     {watcher.messagesIngested} messages ingested
                   </p>
                   {watcher.lastError ? (
-                    <p className="mt-1 line-clamp-2 text-[11px] text-amber-200/90">
+                    <p
+                      className="mt-1 line-clamp-2 text-[11px] text-warn/90"
+                      title={watcher.lastError}
+                    >
                       {watcher.lastError}
                     </p>
                   ) : null}
@@ -184,7 +194,7 @@ export function LocalSourcesPanel({
               ))}
             </div>
           ) : (
-            <p className="mt-2 flex items-center gap-2 text-xs text-slate-400">
+            <p className="mt-2 flex items-center gap-2 text-xs text-ink-muted">
               {watchersLoading ? (
                 <Loader2 className="size-3.5 animate-spin" aria-hidden />
               ) : null}
@@ -193,8 +203,8 @@ export function LocalSourcesPanel({
           )}
         </div>
 
-        <div className="border-t border-white/8 pt-4">
-          <h3 className="text-[11px] font-medium uppercase tracking-[0.12em] text-slate-500">
+        <div className="border-t border-line pt-4">
+          <h3 className="text-[11px] font-medium uppercase tracking-[0.12em] text-ink-faint">
             Bulk import archive
           </h3>
           <form
@@ -205,20 +215,20 @@ export function LocalSourcesPanel({
             }}
           >
             <select
-              className="rounded-xl border border-white/10 bg-black/25 px-3 py-2 text-xs text-slate-200 outline-none focus:border-accent/60"
+              className="vault-input min-w-0 px-3 py-2 text-xs"
               value={platform}
               onChange={(event) => setPlatform(event.target.value)}
               disabled={importing}
               aria-label="Import platform"
             >
               {PLATFORMS.map((option) => (
-                <option key={option.value} value={option.value} className="bg-slate-900">
+                <option key={option.value} value={option.value}>
                   {option.label}
                 </option>
               ))}
             </select>
             <input
-              className="min-w-0 rounded-xl border border-white/10 bg-black/25 px-3 py-2 font-mono text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-accent/60"
+              className="vault-input min-w-0 font-mono text-xs"
               value={path}
               onChange={(event) => setPath(event.target.value)}
               placeholder="/path/to/export-folder or conversations.json"
@@ -238,29 +248,29 @@ export function LocalSourcesPanel({
               {importing ? "Importing…" : "Import"}
             </button>
           </form>
-          <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
+          <p className="mt-2 text-[11px] leading-relaxed text-ink-faint">
             {vaultOpen
               ? "Point at the extracted export folder (or its main JSON file). Re-importing the same archive is safe and idempotent."
               : "Open a vault before importing an archive."}
           </p>
 
           {importError ? (
-            <div className="mt-3 flex items-start gap-2 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-100">
+            <div className="mt-3 flex items-start gap-2 rounded-xl border border-danger/25 bg-danger/10 px-3 py-2 text-xs text-danger">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
               <span>{importError}</span>
             </div>
           ) : null}
 
           {report ? (
-            <div className="mt-3 rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-3 py-3">
-              <p className="flex items-center gap-2 text-xs font-medium text-emerald-100">
+            <div className="mt-3 rounded-xl border border-ok/25 bg-ok/[0.07] px-3 py-3">
+              <p className="flex items-center gap-2 text-xs font-medium text-ok">
                 <CheckCircle2 className="size-3.5" aria-hidden />
                 {report.platform} import finished
               </p>
-              <p className="mt-1 truncate font-mono text-[10px] text-slate-500" title={report.sourcePath}>
+              <p className="mt-1 truncate font-mono text-[10px] text-ink-faint" title={report.sourcePath}>
                 {report.sourcePath}
               </p>
-              <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-[11px] text-slate-300 sm:grid-cols-4">
+              <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-[11px] text-ink-soft sm:grid-cols-4">
                 <span>Seen: {report.conversationsSeen}</span>
                 <span>Imported: {report.conversationsImported}</span>
                 <span>New conversations: {report.createdConversations}</span>
@@ -274,11 +284,11 @@ export function LocalSourcesPanel({
                 </span>
               </div>
               {report.errors.length > 0 ? (
-                <details className="mt-2 text-[11px] text-amber-100">
+                <details className="mt-2 text-[11px] text-warn">
                   <summary className="cursor-pointer select-none">
                     {report.errors.length} warning{report.errors.length === 1 ? "" : "s"}
                   </summary>
-                  <ul className="mt-1 max-h-32 space-y-1 overflow-y-auto font-mono text-[10px] text-amber-200/80">
+                  <ul className="mt-1 max-h-32 space-y-1 overflow-y-auto font-mono text-[10px] text-warn/80">
                     {report.errors.map((message, index) => (
                       <li key={index}>{message}</li>
                     ))}

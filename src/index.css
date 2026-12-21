@@ -1,23 +1,117 @@
 @import "tailwindcss";
 
-@theme {
+@theme inline {
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --color-vault-950: #080a12;
-  --color-vault-900: #0d1020;
-  --color-vault-800: #141a2e;
-  --color-vault-700: #1e2740;
-  --color-vault-600: #2b3757;
-  --color-vault-400: #7d8bb3;
-  --color-vault-300: #a9b4d0;
-  --color-accent: #f0b35a;
-  --color-accent-soft: #f7d9a6;
+  --color-canvas: var(--c-canvas);
+  --color-surface: var(--c-surface);
+  --color-surface-raised: var(--c-surface-raised);
+  --color-sidebar: var(--c-sidebar);
+  --color-panel: var(--c-panel);
+  --color-panel-strong: var(--c-panel-strong);
+  --color-field: var(--c-field);
+  --color-field-focus: var(--c-field-focus);
+  --color-line: var(--c-line);
+  --color-line-strong: var(--c-line-strong);
+  --color-tint: var(--c-tint);
+  --color-tint-hover: var(--c-tint-hover);
+  --color-ink: var(--c-ink);
+  --color-ink-strong: var(--c-ink-strong);
+  --color-ink-soft: var(--c-ink-soft);
+  --color-ink-muted: var(--c-ink-muted);
+  --color-ink-faint: var(--c-ink-faint);
+  --color-accent: var(--c-accent);
+  --color-accent-soft: var(--c-accent-soft);
+  --color-accent-ink: var(--c-accent-ink);
+  --color-ok: var(--c-ok);
+  --color-warn: var(--c-warn);
+  --color-danger: var(--c-danger);
+  --color-info: var(--c-info);
+  --color-tool: var(--c-tool);
+  --color-code: var(--c-code-bg);
+  --color-code-ink: var(--c-code-ink);
+}
+
+:root {
+  color-scheme: dark;
+
+  --c-canvas: #080a12;
+  --c-glow-amber: rgba(240, 179, 90, 0.08);
+  --c-glow-indigo: rgba(99, 102, 241, 0.12);
+  --c-surface: #0d1020;
+  --c-surface-raised: #141a2e;
+  --c-sidebar: rgba(13, 16, 32, 0.72);
+  --c-panel: rgba(255, 255, 255, 0.035);
+  --c-panel-strong: rgba(255, 255, 255, 0.06);
+  --c-field: rgba(0, 0, 0, 0.28);
+  --c-field-focus: rgba(0, 0, 0, 0.38);
+  --c-line: rgba(255, 255, 255, 0.08);
+  --c-line-strong: rgba(255, 255, 255, 0.12);
+  --c-tint: rgba(255, 255, 255, 0.04);
+  --c-tint-hover: rgba(255, 255, 255, 0.08);
+  --c-ink: #f1f5f9;
+  --c-ink-strong: #f8fafc;
+  --c-ink-soft: #cbd5e1;
+  --c-ink-muted: #94a3b8;
+  --c-ink-faint: #64748b;
+  --c-accent: #f0b35a;
+  --c-accent-soft: #f7d9a6;
+  --c-accent-ink: #171006;
+  --c-ok: #6ee7b7;
+  --c-warn: #fcd34d;
+  --c-danger: #fda4af;
+  --c-info: #a5b4fc;
+  --c-tool: #c4b5fd;
+  --c-code-bg: #070912;
+  --c-code-ink: #e2e8f0;
+  --c-code-header: rgba(255, 255, 255, 0.025);
+  --c-selection: rgba(240, 179, 90, 0.28);
+  --c-scrollbar: rgba(148, 163, 184, 0.28);
+  --c-scrollbar-hover: rgba(148, 163, 184, 0.48);
+  --c-shadow-card: 0 18px 60px -30px rgba(0, 0, 0, 0.9);
+  --c-shadow-button: 0 8px 20px -12px rgba(240, 179, 90, 0.7);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --c-canvas: #f5f2ea;
+  --c-glow-amber: rgba(217, 119, 6, 0.09);
+  --c-glow-indigo: rgba(99, 102, 241, 0.07);
+  --c-surface: #fffdf8;
+  --c-surface-raised: #ffffff;
+  --c-sidebar: rgba(255, 252, 246, 0.82);
+  --c-panel: rgba(255, 255, 255, 0.74);
+  --c-panel-strong: rgba(255, 255, 255, 0.94);
+  --c-field: rgba(255, 255, 255, 0.86);
+  --c-field-focus: #ffffff;
+  --c-line: rgba(15, 23, 42, 0.1);
+  --c-line-strong: rgba(15, 23, 42, 0.17);
+  --c-tint: rgba(15, 23, 42, 0.035);
+  --c-tint-hover: rgba(15, 23, 42, 0.07);
+  --c-ink: #1c2536;
+  --c-ink-strong: #0f172a;
+  --c-ink-soft: #334155;
+  --c-ink-muted: #5b677a;
+  --c-ink-faint: #7b8798;
+  --c-accent: #b45309;
+  --c-accent-soft: #92400e;
+  --c-accent-ink: #fffaf0;
+  --c-ok: #047857;
+  --c-warn: #a16207;
+  --c-danger: #be123c;
+  --c-info: #4338ca;
+  --c-tool: #6d28d9;
+  --c-code-bg: #f3f0e8;
+  --c-code-ink: #1f2937;
+  --c-code-header: rgba(15, 23, 42, 0.035);
+  --c-selection: rgba(217, 119, 6, 0.22);
+  --c-scrollbar: rgba(71, 85, 105, 0.32);
+  --c-scrollbar-hover: rgba(71, 85, 105, 0.52);
+  --c-shadow-card: 0 18px 45px -30px rgba(15, 23, 42, 0.32);
+  --c-shadow-button: 0 8px 20px -12px rgba(180, 83, 9, 0.55);
 }
 
 @layer base {
-  :root {
-    color-scheme: dark;
-  }
-
   html,
   body,
   #root {
@@ -27,58 +121,110 @@
   body {
     margin: 0;
     background:
-      radial-gradient(1200px 800px at 10% -10%, rgba(240, 179, 90, 0.08), transparent 60%),
-      radial-gradient(900px 700px at 100% 0%, rgba(99, 102, 241, 0.12), transparent 55%),
-      var(--color-vault-950);
-    color: #e8ecf7;
+      radial-gradient(1200px 800px at 10% -10%, var(--c-glow-amber), transparent 60%),
+      radial-gradient(900px 700px at 100% 0%, var(--c-glow-indigo), transparent 55%),
+      var(--c-canvas);
+    color: var(--c-ink);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+    transition:
+      background-color 180ms ease,
+      color 180ms ease;
   }
 
   ::selection {
-    background: rgba(240, 179, 90, 0.28);
+    background: var(--c-selection);
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--c-scrollbar) transparent;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    border: 3px solid transparent;
+    border-radius: 9999px;
+    background: var(--c-scrollbar);
+    background-clip: content-box;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--c-scrollbar-hover);
+    background-clip: content-box;
   }
 
   input,
-  button {
+  button,
+  select {
     font: inherit;
+  }
+
+  :focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--c-accent) 70%, transparent);
+    outline-offset: 2px;
   }
 }
 
 @layer components {
   .vault-card {
     border-radius: 1rem;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    background: rgba(255, 255, 255, 0.035);
-    box-shadow: 0 18px 60px -30px rgba(0, 0, 0, 0.9);
-    backdrop-filter: blur(6px);
+    border: 1px solid var(--c-line);
+    background: var(--c-panel);
+    box-shadow: var(--c-shadow-card);
+    backdrop-filter: blur(10px);
+    transition:
+      background-color 180ms ease,
+      border-color 180ms ease,
+      box-shadow 180ms ease;
   }
 
   .vault-input {
     width: 100%;
     border-radius: 0.75rem;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    background: rgba(0, 0, 0, 0.3);
+    border: 1px solid var(--c-line-strong);
+    background: var(--c-field);
     padding: 0.625rem 0.875rem;
     font-size: 0.875rem;
-    color: #f1f5f9;
+    color: var(--c-ink);
     outline: none;
     transition:
       border-color 150ms ease,
-      box-shadow 150ms ease;
+      box-shadow 150ms ease,
+      background-color 150ms ease;
   }
 
   .vault-input::placeholder {
-    color: #64748b;
+    color: var(--c-ink-faint);
+  }
+
+  .vault-input:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--c-ink-faint) 55%, transparent);
   }
 
   .vault-input:focus {
-    border-color: rgba(240, 179, 90, 0.6);
-    box-shadow: 0 0 0 3px rgba(240, 179, 90, 0.15);
+    border-color: color-mix(in srgb, var(--c-accent) 60%, transparent);
+    background: var(--c-field-focus);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--c-accent) 18%, transparent);
   }
 
-  .vault-button {
+  .vault-input:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+
+  .vault-button,
+  .vault-button-primary,
+  .vault-button-ghost {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -87,34 +233,53 @@
     padding: 0.625rem 1rem;
     font-size: 0.875rem;
     font-weight: 500;
+    line-height: 1.25;
+    white-space: nowrap;
+    cursor: pointer;
     transition:
       background-color 150ms ease,
       border-color 150ms ease,
-      color 150ms ease;
+      color 150ms ease,
+      box-shadow 150ms ease,
+      transform 120ms ease;
   }
 
-  .vault-button:disabled {
+  .vault-button:disabled,
+  .vault-button-primary:disabled,
+  .vault-button-ghost:disabled {
     cursor: not-allowed;
     opacity: 0.5;
+    box-shadow: none;
+  }
+
+  .vault-button:active:not(:disabled),
+  .vault-button-primary:active:not(:disabled),
+  .vault-button-ghost:active:not(:disabled) {
+    transform: translateY(0.5px);
   }
 
   .vault-button-primary {
-    background: var(--color-accent);
-    color: var(--color-vault-950);
+    border: 1px solid color-mix(in srgb, var(--c-accent) 82%, black 18%);
+    background: var(--c-accent);
+    color: var(--c-accent-ink);
+    box-shadow: var(--c-shadow-button);
   }
 
   .vault-button-primary:hover:not(:disabled) {
-    background: var(--color-accent-soft);
+    background: var(--c-accent-soft);
+    border-color: var(--c-accent-soft);
   }
 
   .vault-button-ghost {
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    background: rgba(255, 255, 255, 0.04);
-    color: #e2e8f0;
+    border: 1px solid var(--c-line-strong);
+    background: var(--c-tint);
+    color: var(--c-ink-soft);
   }
 
   .vault-button-ghost:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.08);
+    border-color: color-mix(in srgb, var(--c-ink-faint) 45%, transparent);
+    background: var(--c-tint-hover);
+    color: var(--c-ink-strong);
   }
 
   .vault-chip {
@@ -122,13 +287,13 @@
     align-items: center;
     gap: 0.375rem;
     border-radius: 9999px;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--c-line-strong);
+    background: var(--c-tint);
     padding: 0.25rem 0.625rem;
     font-size: 11px;
     font-weight: 500;
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: #cbd5e1;
+    color: var(--c-ink-muted);
   }
 }

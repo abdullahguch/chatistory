@@ -252,6 +252,60 @@ fn resolve_export_media_bytes(
     None
 }
 
+/// Build a canonical payload from a native ChatGPT Desktop conversation file.
+///
+/// Desktop files (v1 plaintext and decrypted v2/v3 payloads) hold one
+/// conversation object in the same shape as an entry in a `conversations.json`
+/// export. The importer parser is reused, then re-tagged as a desktop watcher
+/// source.
+pub(crate) fn build_native_payload(
+    conversation: &Value,
+    path: &Path,
+) -> Result<Option<(IngestConversationPayload, Vec<PreparedAsset>)>> {
+    if !conversation.is_object() {
+        return Err(ChatistoryError::InvalidPayload(
+            "conversation entry must be a JSON object".to_string(),
+        ));
+    }
+    let mut value = conversation.clone();
+    let object = value.as_object_mut().expect("object checked above");
+    let has_id = ["id", "conversation_id"].iter().any(|key| {
+        object
+            .get(*key)
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.trim().is_empty())
+    });
+    if !has_id {
+        let stem = path
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .filter(|value| !value.is_empty())
+            .unwrap_or("conversation");
+        let parent_name = path
+            .parent()
+            .and_then(|parent| parent.file_name())
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        let id = parent_name
+            .strip_prefix("conversations-")
+            .filter(|suffix| !suffix.is_empty())
+            .map(|profile| format!("chatgpt-desktop:{profile}:{stem}"))
+            .unwrap_or_else(|| format!("chatgpt-desktop:{stem}"));
+        object.insert("id".to_string(), Value::String(id));
+    }
+
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let Some((mut payload, prepared)) = build_payload(&value, parent, path, &[])? else {
+        return Ok(None);
+    };
+    payload.source_type = SourceType::DesktopWatcher;
+    payload.metadata.insert(
+        "origin".to_string(),
+        Value::String("chatgpt_desktop".to_string()),
+    );
+    Ok(Some((payload, prepared)))
+}
+
 fn build_payload(
     conversation: &Value,
     export_root: &Path,
@@ -275,10 +329,6 @@ fn build_payload(
         })?
         .to_string();
 
-    let Some(mapping) = object.get("mapping").and_then(Value::as_object) else {
-        return Ok(None);
-    };
-
     let default_model = object
         .get("default_model_slug")
         .and_then(Value::as_str)
@@ -291,6 +341,10 @@ fn build_payload(
     let updated_at = millis_from_seconds(object.get("update_time"))
         .or_else(|| millis_from_seconds(object.get("updated_at")))
         .unwrap_or(created_at);
+
+    let Some(mapping) = object.get("mapping").and_then(Value::as_object) else {
+        return build_flat_payload(object, external_id, default_model, created_at, updated_at);
+    };
 
     // First pass: collect the node graph and the messages we can represent.
     let mut node_parents: HashMap<String, Option<String>> = HashMap::new();
@@ -487,6 +541,256 @@ fn build_payload(
         },
         prepared,
     )))
+}
+
+/// Flat `messages[]` conversations (used by some native desktop exports and
+/// lightweight backups): sequential parent links preserve reading order.
+fn build_flat_payload(
+    object: &Map<String, Value>,
+    external_id: String,
+    default_model: Option<String>,
+    created_at: i64,
+    updated_at: i64,
+) -> Result<Option<(IngestConversationPayload, Vec<PreparedAsset>)>> {
+    let Some(items) = object.get("messages").and_then(Value::as_array) else {
+        return Ok(None);
+    };
+
+    let mut messages: Vec<IngestMessage> = Vec::new();
+    let mut used_ids = HashSet::new();
+    let mut latest_message_time = 0i64;
+    let mut previous_id: Option<String> = None;
+
+    for (index, item) in items.iter().enumerate() {
+        let Some(message) = item.as_object() else {
+            continue;
+        };
+        let role_name = message
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("assistant");
+        if role_name == "system" {
+            continue;
+        }
+        let role = match role_name {
+            "assistant" => MessageRole::Assistant,
+            "tool" | "function" => MessageRole::Tool,
+            "user" => MessageRole::User,
+            _ => MessageRole::User,
+        };
+
+        let (content, mut thinking, mut assets) =
+            render_flat_content(message.get("content"), role_name);
+        if let Some(metadata) = message.get("metadata").and_then(Value::as_object) {
+            if let Some(attachments) = metadata.get("attachments").and_then(Value::as_array) {
+                assets.extend(attachment_assets(attachments));
+            }
+            if let Some(metadata_value) = message.get("metadata") {
+                if let Some(meta_thinking) =
+                    extract_thinking(metadata_value).filter(|text| !text.trim().is_empty())
+                {
+                    thinking = Some(match thinking {
+                        Some(existing) => format!("{existing}\n\n{meta_thinking}"),
+                        None => meta_thinking,
+                    });
+                }
+            }
+        }
+        if content.trim().is_empty() && thinking.is_none() && assets.is_empty() {
+            continue;
+        }
+
+        let message_id = match message
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(preferred) => unique_message_id(preferred, "", &mut used_ids),
+            None => {
+                let generated = format!("flat-{}", index + 1);
+                unique_message_id("", &generated, &mut used_ids)
+            }
+        };
+
+        let message_time = millis_from_seconds(
+            message
+                .get("create_time")
+                .or_else(|| message.get("timestamp")),
+        )
+        .unwrap_or(created_at);
+        latest_message_time = latest_message_time.max(message_time);
+
+        let model_slug = message
+            .get("metadata")
+            .and_then(|metadata| metadata.get("model_slug"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                message
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+            })
+            .or_else(|| default_model.clone());
+
+        messages.push(IngestMessage {
+            external_message_id: message_id.clone(),
+            external_parent_id: previous_id.replace(message_id),
+            role,
+            content_markdown: content,
+            thinking_markdown: thinking,
+            model_slug,
+            created_at: message_time,
+            assets,
+            raw_payload_json: None,
+        });
+    }
+
+    if messages.is_empty() {
+        return Ok(None);
+    }
+
+    let mut title = object
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    if title.is_empty() {
+        title = messages
+            .iter()
+            .find(|message| {
+                message.role == MessageRole::User && !message.content_markdown.trim().is_empty()
+            })
+            .map(|message| truncate_title(&message.content_markdown, 80))
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "Untitled".to_string());
+    }
+
+    let mut metadata = Map::new();
+    metadata.insert(
+        "origin".to_string(),
+        Value::String("chatgpt_export".to_string()),
+    );
+    if let Some(model) = &default_model {
+        metadata.insert(
+            "default_model_slug".to_string(),
+            Value::String(model.clone()),
+        );
+    }
+
+    Ok(Some((
+        IngestConversationPayload {
+            schema_version: 1,
+            platform: Platform::Chatgpt,
+            source_type: SourceType::BulkImport,
+            external_id,
+            title,
+            model_slug: default_model,
+            workspace_path: None,
+            created_at,
+            updated_at: updated_at.max(latest_message_time),
+            metadata,
+            messages,
+            replace_messages: false,
+        },
+        Vec::new(),
+    )))
+}
+
+fn render_flat_content(
+    value: Option<&Value>,
+    role: &str,
+) -> (String, Option<String>, Vec<IngestAssetRef>) {
+    match value {
+        None | Some(Value::Null) => (String::new(), None, Vec::new()),
+        Some(Value::String(text)) => (text.clone(), None, Vec::new()),
+        Some(Value::Object(content))
+            if content.contains_key("parts") || content.contains_key("content_type") =>
+        {
+            render_content(content)
+        }
+        Some(Value::Array(parts)) => {
+            let mut texts = Vec::new();
+            let mut thinking = Vec::new();
+            let mut assets = Vec::new();
+            for part in parts {
+                match part {
+                    Value::String(text) => {
+                        if !text.trim().is_empty() {
+                            texts.push(text.clone());
+                        }
+                    }
+                    Value::Object(object) => {
+                        let kind = object
+                            .get("content_type")
+                            .or_else(|| object.get("type"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("text");
+                        match kind {
+                            "text" | "input_text" | "output_text" | "audio_transcription" => {
+                                if let Some(text) = object.get("text").and_then(Value::as_str) {
+                                    if !text.trim().is_empty() {
+                                        texts.push(text.to_string());
+                                    }
+                                }
+                            }
+                            "refusal" if role == "assistant" => {
+                                if let Some(text) = object.get("refusal").and_then(Value::as_str) {
+                                    if !text.trim().is_empty() {
+                                        texts.push(text.to_string());
+                                    }
+                                }
+                            }
+                            "thinking" | "reasoning" => {
+                                if let Some(text) = object
+                                    .get("thinking")
+                                    .or_else(|| object.get("text"))
+                                    .and_then(Value::as_str)
+                                {
+                                    if !text.trim().is_empty() {
+                                        thinking.push(text.to_string());
+                                    }
+                                }
+                            }
+                            _ if kind.contains("asset_pointer") => {
+                                if let Some(asset) = asset_from_part(object, kind) {
+                                    assets.push(asset);
+                                }
+                            }
+                            _ => {
+                                if let Some(text) = object.get("text").and_then(Value::as_str) {
+                                    if !text.trim().is_empty() {
+                                        texts.push(text.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let joined = texts.join("\n\n");
+            (
+                joined,
+                (!thinking.is_empty()).then(|| thinking.join("\n\n")),
+                assets,
+            )
+        }
+        Some(Value::Object(object)) => {
+            if let Some(text) = object.get("text").and_then(Value::as_str) {
+                (text.to_string(), None, Vec::new())
+            } else {
+                (String::new(), None, Vec::new())
+            }
+        }
+        _ => (String::new(), None, Vec::new()),
+    }
 }
 
 fn unique_message_id(preferred: &str, node_id: &str, used: &mut HashSet<String>) -> String {

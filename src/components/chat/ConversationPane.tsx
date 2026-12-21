@@ -28,7 +28,7 @@ const PAGE_SIZE = 100;
 function renderSnippet(snippet: string): ReactNode {
   return snippet.split(/(\uE000[^\uE001]*\uE001)/g).map((part, index) =>
     part.startsWith("\uE000") && part.endsWith("\uE001") ? (
-      <mark key={index} className="rounded bg-accent/25 px-0.5 text-accent-soft">
+      <mark key={index} className="rounded bg-accent/20 px-0.5 font-medium text-accent-soft">
         {part.slice(1, -1)}
       </mark>
     ) : (
@@ -164,14 +164,14 @@ export function ConversationPane({
   };
 
   return (
-    <aside className="flex w-80 shrink-0 flex-col border-r border-white/8 bg-vault-900/35">
-      <div className="shrink-0 border-b border-white/8 px-4 py-3.5">
+    <aside className="flex w-80 shrink-0 flex-col border-r border-line bg-surface/55">
+      <div className="shrink-0 border-b border-line px-4 py-3.5">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-500">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-ink-faint">
               Library
             </p>
-            <h2 className="mt-0.5 text-sm font-semibold text-slate-100">
+            <h2 className="mt-0.5 text-sm font-semibold text-ink-strong">
               {platform ? platformLabel(platform) : "All conversations"}
             </h2>
           </div>
@@ -192,7 +192,7 @@ export function ConversationPane({
 
         <form className="relative mt-3" onSubmit={submit}>
           <Search
-            className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-slate-500"
+            className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-ink-faint"
             aria-hidden
           />
           <input
@@ -206,7 +206,7 @@ export function ConversationPane({
           {query ? (
             <button
               type="button"
-              className="absolute right-2.5 top-1/2 grid size-5 -translate-y-1/2 place-items-center rounded text-slate-500 transition hover:bg-white/10 hover:text-slate-200"
+              className="absolute right-2.5 top-1/2 grid size-5 -translate-y-1/2 place-items-center rounded text-ink-faint transition hover:bg-tint-hover hover:text-ink"
               onClick={clearSearch}
               aria-label="Clear search"
             >
@@ -219,7 +219,7 @@ export function ConversationPane({
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
         {activeQuery ? (
           <>
-            <div className="flex items-center justify-between px-2 py-1.5 text-[10px] uppercase tracking-[0.14em] text-slate-500">
+            <div className="flex items-center justify-between px-2 py-1.5 text-[10px] uppercase tracking-[0.14em] text-ink-faint">
               <span>Search results</span>
               {searching ? (
                 <Loader2 className="size-3 animate-spin" aria-hidden />
@@ -231,14 +231,14 @@ export function ConversationPane({
             </div>
 
             {searchError ? (
-              <p className="mx-1 mt-2 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
+              <p className="mx-1 mt-2 rounded-xl border border-danger/25 bg-danger/10 px-3 py-2 text-[11px] text-danger">
                 {searchError}
               </p>
             ) : null}
 
             {!searching && hits.length === 0 && !searchError ? (
-              <p className="mt-8 flex flex-col items-center gap-2 px-4 text-center text-xs text-slate-500">
-                <SearchX className="size-5 text-slate-600" aria-hidden />
+              <p className="mt-8 flex flex-col items-center gap-2 px-4 text-center text-xs text-ink-faint">
+                <SearchX className="size-5 text-ink-faint" aria-hidden />
                 No messages match “{activeQuery}”.
               </p>
             ) : null}
@@ -252,23 +252,23 @@ export function ConversationPane({
                     className={cn(
                       "w-full rounded-xl border px-3 py-2.5 text-left transition",
                       selectedConversationId === hit.conversationId
-                        ? "border-accent/30 bg-accent/10"
-                        : "border-white/6 bg-black/15 hover:border-white/12 hover:bg-white/[0.04]",
+                        ? "border-accent/35 bg-accent/10"
+                        : "border-line bg-panel hover:border-line-strong hover:bg-tint",
                     )}
                   >
                     <div className="flex items-center gap-1.5">
-                      <span className="truncate text-xs font-medium text-slate-100">
+                      <span className="truncate text-xs font-medium text-ink-strong">
                         {hit.conversationTitle || "Untitled"}
                       </span>
-                      <span className="ml-auto shrink-0 text-[10px] text-slate-500">
+                      <span className="ml-auto shrink-0 text-[10px] text-ink-faint">
                         {formatDate(hit.createdAt)}
                       </span>
                     </div>
-                    <div className="mt-1 flex items-center gap-2 text-[10px] text-slate-500">
+                    <div className="mt-1 flex items-center gap-2 text-[10px] text-ink-faint">
                       <span>{platformLabel(hit.platform)}</span>
                       <span className="uppercase tracking-wider">{hit.role}</span>
                     </div>
-                    <p className="mt-1.5 line-clamp-3 text-[11px] leading-relaxed text-slate-400">
+                    <p className="mt-1.5 line-clamp-3 text-[11px] leading-relaxed text-ink-muted">
                       {renderSnippet(hit.snippet)}
                     </p>
                   </button>
@@ -278,20 +278,20 @@ export function ConversationPane({
           </>
         ) : (
           <>
-            <div className="flex items-center justify-between px-2 py-1.5 text-[10px] uppercase tracking-[0.14em] text-slate-500">
+            <div className="flex items-center justify-between px-2 py-1.5 text-[10px] uppercase tracking-[0.14em] text-ink-faint">
               <span>Conversations</span>
               <span>{formatCount(conversations.length)}</span>
             </div>
 
             {listError ? (
-              <p className="mx-1 mt-2 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
+              <p className="mx-1 mt-2 rounded-xl border border-danger/25 bg-danger/10 px-3 py-2 text-[11px] text-danger">
                 {listError}
               </p>
             ) : null}
 
             {!listLoading && conversations.length === 0 && !listError ? (
-              <p className="mt-8 flex flex-col items-center gap-2 px-4 text-center text-xs text-slate-500">
-                <MessagesSquare className="size-5 text-slate-600" aria-hidden />
+              <p className="mt-8 flex flex-col items-center gap-2 px-4 text-center text-xs text-ink-faint">
+                <MessagesSquare className="size-5 text-ink-faint" aria-hidden />
                 No conversations yet. Use Local sources to import an archive or watch
                 OpenCode / Claude Code sessions.
               </p>
@@ -306,14 +306,14 @@ export function ConversationPane({
                     className={cn(
                       "w-full rounded-xl border px-3 py-2.5 text-left transition",
                       selectedConversationId === conversation.id
-                        ? "border-accent/30 bg-accent/10"
-                        : "border-transparent hover:border-white/8 hover:bg-white/[0.04]",
+                        ? "border-accent/35 bg-accent/10"
+                        : "border-transparent hover:border-line hover:bg-tint",
                     )}
                   >
-                    <p className="truncate text-xs font-medium text-slate-100">
+                    <p className="truncate text-xs font-medium text-ink-strong">
                       {conversation.title || "Untitled"}
                     </p>
-                    <div className="mt-1 flex items-center gap-2 text-[10px] text-slate-500">
+                    <div className="mt-1 flex items-center gap-2 text-[10px] text-ink-faint">
                       <span>{platformLabel(conversation.platform)}</span>
                       <span>·</span>
                       <span>{formatCount(conversation.messageCount)} msgs</span>
@@ -322,7 +322,7 @@ export function ConversationPane({
                       </span>
                     </div>
                     {conversation.modelSlug ? (
-                      <span className="mt-1.5 inline-block max-w-full truncate rounded bg-white/[0.05] px-1.5 py-0.5 text-[10px] text-slate-400">
+                      <span className="mt-1.5 inline-block max-w-full truncate rounded bg-tint px-1.5 py-0.5 text-[10px] text-ink-muted">
                         {conversation.modelSlug}
                       </span>
                     ) : null}

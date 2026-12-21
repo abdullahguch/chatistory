@@ -1,0 +1,4 @@
+{"type":"custom-title","customTitle":"Desktop Launch Plan"}
+{"type":"user","uuid":"du-1","parentUuid":null,"timestamp":"2025-06-01T10:00:00Z","cwd":"/Users/demo/DesktopProject","message":{"role":"user","content":"Create a launch checklist"}}
+{"type":"assistant","uuid":"da-1","parentUuid":"du-1","timestamp":"2025-06-01T10:00:05Z","message":{"role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"thinking","thinking":"Outline the steps."},{"type":"text","text":"Here is the checklist."},{"type":"tool_use","id":"tool-1","name":"Write","input":{"path":"plan.md"}}]}}
+{"type":"user","uuid":"dt-1","parentUuid":"da-1","timestamp":"2025-06-01T10:00:06Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool-1","content":"File written"}]}}

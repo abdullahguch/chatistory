@@ -25,9 +25,10 @@
   Chatistory captures conversations from <strong>ChatGPT, Claude, Gemini, Grok, DeepSeek,
   Mistral Le Chat, Qwen, Kimi, Z.ai, Poe, Meta AI, Microsoft Copilot, Perplexity, Pi,
   Character.AI, You.com, OpenCode, Claude Code, Codex CLI, Continue.dev, Cline/Roo Code/Kilo
-  Code, Aider, LM Studio, Jan, Open WebUI, AnythingLLM, Cherry Studio, Chatbox and Cursor</strong> — plus any generic Markdown/JSON
-  transcript — into a single portable SQLite vault on your machine, with branch-aware reading,
-  full-text search, media preservation and zero cloud telemetry.
+  Code, Aider, LM Studio, Jan, Open WebUI, AnythingLLM, Cherry Studio, Chatbox and Cursor</strong>
+  — including local **Claude Desktop**, **ChatGPT Desktop** and **Antigravity** sessions — plus
+  any generic Markdown/JSON transcript into a single portable SQLite vault on your machine,
+  with branch-aware reading, full-text search, media preservation and zero cloud telemetry.
 </p>
 
 - **100% local** — no cloud sync, no telemetry; listeners bind to `127.0.0.1` only.
@@ -78,7 +79,11 @@ npm run build:extension    # outputs extension/dist
   Z.ai, Poe, Meta AI, Microsoft Copilot, Perplexity, Pi, Character.AI and You.com (network
   interception + DOM fallback).
 - **Native file watchers** — OpenCode, Claude Code, Codex CLI, Continue.dev, Cline/Roo/Kilo
-  tasks, LM Studio chats, Jan threads, Open WebUI and AnythingLLM databases, updated live.
+  tasks, LM Studio chats, Jan threads, Open WebUI, AnythingLLM and Cursor databases, plus local
+  Claude Desktop (JSONL task sessions), ChatGPT Desktop (plaintext profiles and encrypted
+  v2/v3 profiles when a local key is supplied), Antigravity transcripts/summaries and plaintext
+  Gemini-family sessions, updated live. Gemini Desktop's encrypted cache is detected and
+  reported with guidance.
 - **Bulk importers** — ChatGPT, Claude, Gemini Takeout, Aider, Continue.dev, Cline/Roo/Kilo,
   LM Studio, Jan, Open WebUI, AnythingLLM, Cherry Studio, Chatbox and Cursor history plus
   generic Markdown/JSON/JSONL/HTML logs.
@@ -227,6 +232,29 @@ Full request/response reference: [`docs/ingest-api.md`](docs/ingest-api.md).
   - **AnythingLLM** — watches `anythingllm.db`, groups `workspace_chats` rows into the
     workspace's default conversation or a named `workspace_threads` thread, and renders
     `response` text, sources and model metadata.
+  - **Cursor** — watches `User/globalStorage/state.vscdb` (and configured workspace DBs),
+    reading `cursorDiskKV` composer/bubble rows with a legacy `ItemTable` fallback through a
+    WAL-safe read-only snapshot.
+  - **Claude Desktop** — scans `local-agent-mode-sessions/` and `claude-code-sessions/` under
+    `~/Library/Application Support/Claude` (override `CHATISTORY_CLAUDE_DESKTOP_DIR`) for JSONL
+    task transcripts, ignoring `audit.jsonl`, namespacing subagent ids and preserving branches
+    and inline assets with the shared Claude Code parser.
+  - **ChatGPT Desktop** — scans `conversations-*` profiles under
+    `~/Library/Application Support/com.openai.chat` (override
+    `CHATISTORY_CHATGPT_DESKTOP_DIR`). v1 `.json`/`.data` files are plaintext; v2/v3 profiles
+    are AES-256-GCM encrypted and unlock only with a user-supplied key via
+    `CHATGPT_ENCRYPTION_KEY` (base64 32 bytes) or a `0600` key file such as
+    `~/.config/cass/chatgpt_key.bin`. Supports both `mapping` DAGs and flat `messages[]`, with an
+    actionable warning when an encrypted profile has no key.
+  - **Antigravity** — reads `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`
+    enriched by `conversation_summaries.db` (read via a WAL-safe snapshot). Preserves rewind
+    branches from duplicate step indices, maps all transcript step types, renders thinking and
+    tool calls, and attaches local `file://` media as vault assets.
+  - **Gemini Desktop** — detects encrypted `ChatInfo2.store` caches under
+    `~/Library/Caches/com.google.GeminiMacOS` and reports an actionable watcher warning instead
+    of bypassing the macOS Keychain ACL restricted to `/Applications/Gemini.app`. Plaintext
+    Gemini-family transcripts are captured through the Antigravity watcher, and Gemini Takeout
+    exports via the bulk importer.
 - **Bulk importers** (`src-tauri/src/importers/`) — every archive passes through the idempotent
   `process_payload` pipeline and records a per-run `ImportReport` (conversation, message, asset and
   skip counters plus a capped error list). Malformed entries are isolated.
@@ -366,7 +394,7 @@ Linux: `.deb` / `.AppImage`).
 Cross-platform installers are built by
 [`.github/workflows/release.yml`](.github/workflows/release.yml):
 
-- Pushing a version tag (for example `git tag v0.2.4 && git push origin v0.2.4`) or running the
+- Pushing a version tag (for example `git tag v0.2.5 && git push origin v0.2.5`) or running the
   workflow manually builds:
   - **macOS** — universal `.dmg` (Apple Silicon + Intel) on `macos-latest`.
   - **Linux** — `.deb` and `.AppImage` on `ubuntu-22.04`.

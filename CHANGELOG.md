@@ -4,6 +4,41 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.5] - 2026-12-21
+
+### Added
+
+- **Local desktop AI app capture:** isolated watcher adapters for Claude Desktop
+  (`local-agent-mode-sessions/` and `claude-code-sessions/` JSONL task
+  transcripts, namespaced subagents and ignored `audit.jsonl`), ChatGPT Desktop
+  (`conversations-*` profiles, plaintext v1 `.json`/`.data` plus AES-256-GCM
+  decryption for v2/v3 via `CHATGPT_ENCRYPTION_KEY` or `0600` key files, with
+  an actionable warning when a key is missing), Antigravity (`brain/*` transcript
+  JSONL with rewind-safe branching, `conversation_summaries.db` metadata,
+  thinking/tool rendering and local `file://` media assets) and Gemini Desktop
+  encrypted-cache detection with a clear warning instead of a Keychain ACL
+  bypass. Adapters run an initial scan when a vault opens and follow new or
+  changed sessions live through the existing watcher manager.
+- **Light and dark themes:** semantic theme tokens, system-aware default,
+  persisted theme choice and a Sun/Moon toggle while preserving the existing
+  dark palette.
+- **Desktop source status:** watcher labels and guidance for Cursor, Claude
+  Desktop, ChatGPT Desktop, Gemini Desktop and Antigravity, including
+  actionable tooltips for encrypted-cache and missing-key warnings.
+
+### Fixed
+
+- Open and Create vault buttons now keep proper button padding in shared
+  primary/ghost button styles.
+- Visual and contrast polish across the sidebar, chat reader, search results,
+  media preview, archive and vault panels in both themes.
+- ChatGPT Desktop native parsing shares the bulk importer parser for `mapping`
+  DAGs and flat `messages[]` files while preserving branches, and the
+  ChatGPT importer now exposes native payload building for watcher reuse.
+- Documented desktop watcher roots, environment overrides, ChatGPT Desktop key
+  handling and the Gemini Desktop encryption limitation in `README.md` and
+  `docs/local-sources.md`.
+
 ## [0.2.4] - 2026-12-20
 
 ### Added

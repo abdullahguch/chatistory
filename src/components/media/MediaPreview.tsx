@@ -103,11 +103,11 @@ export function MediaPreview({ asset }: MediaPreviewProps) {
 
   if (error) {
     return (
-      <div className="flex items-start gap-2 rounded-xl border border-rose-500/20 bg-rose-500/5 px-3 py-2 text-xs text-rose-200">
+      <div className="flex items-start gap-2 rounded-xl border border-danger/25 bg-danger/[0.07] px-3 py-2 text-xs text-danger">
         <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
         <div className="min-w-0">
           <p className="truncate font-medium">{label}</p>
-          <p className="mt-0.5 text-[11px] text-rose-200/80">{error}</p>
+          <p className="mt-0.5 text-[11px] text-danger/80">{error}</p>
         </div>
       </div>
     );
@@ -115,7 +115,7 @@ export function MediaPreview({ asset }: MediaPreviewProps) {
 
   if (loading) {
     return (
-      <div className="flex items-center gap-2 rounded-xl border border-white/8 bg-black/20 px-3 py-2.5 text-xs text-slate-400">
+      <div className="flex items-center gap-2 rounded-xl border border-line bg-field px-3 py-2.5 text-xs text-ink-muted">
         <Loader2 className="size-3.5 animate-spin" aria-hidden />
         <Icon className="size-3.5 text-accent" aria-hidden />
         Loading {label}…
@@ -131,7 +131,7 @@ export function MediaPreview({ asset }: MediaPreviewProps) {
         <button
           type="button"
           onClick={() => setLightboxOpen(true)}
-          className="group block max-w-full overflow-hidden rounded-xl border border-white/10 bg-black/25 text-left transition hover:border-accent/40"
+          className="group block max-w-full overflow-hidden rounded-xl border border-line bg-field text-left transition hover:border-accent/50"
           title="Open image preview"
         >
           <img
@@ -140,7 +140,7 @@ export function MediaPreview({ asset }: MediaPreviewProps) {
             className="max-h-80 max-w-full object-contain"
             loading="lazy"
           />
-          <span className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[10px] text-slate-400">
+          <span className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[10px] text-ink-muted">
             <span className="truncate">{label}</span>
             <span className="shrink-0">{formatBytes(asset.byteSize)}</span>
           </span>
@@ -161,16 +161,16 @@ export function MediaPreview({ asset }: MediaPreviewProps) {
               <img
                 src={url}
                 alt={label}
-                className="max-h-[82vh] max-w-[88vw] rounded-xl border border-white/10 object-contain shadow-2xl"
+                className="max-h-[82vh] max-w-[88vw] rounded-xl border border-white/15 object-contain shadow-2xl"
               />
-              <div className="flex items-center gap-3 text-xs text-slate-300">
+              <div className="flex items-center gap-3 text-xs text-slate-200">
                 <span className="max-w-[50vw] truncate">{label}</span>
-                <span className="text-slate-500">{formatBytes(asset.byteSize)}</span>
+                <span className="text-slate-400">{formatBytes(asset.byteSize)}</span>
               </div>
               <button
                 type="button"
                 onClick={() => setLightboxOpen(false)}
-                className="absolute -right-3 -top-3 grid size-8 place-items-center rounded-full border border-white/15 bg-vault-900 text-slate-200 shadow-lg transition hover:bg-vault-700"
+                className="absolute -right-3 -top-3 grid size-8 place-items-center rounded-full border border-white/15 bg-slate-900/90 text-slate-200 shadow-lg transition hover:bg-slate-700"
                 aria-label="Close image preview"
               >
                 <X className="size-4" aria-hidden />
@@ -184,11 +184,11 @@ export function MediaPreview({ asset }: MediaPreviewProps) {
 
   if (kind === "audio") {
     return (
-      <div className="rounded-xl border border-white/8 bg-black/20 px-3 py-2.5">
-        <div className="flex items-center gap-2 text-xs text-slate-300">
+      <div className="rounded-xl border border-line bg-field px-3 py-2.5">
+        <div className="flex items-center gap-2 text-xs text-ink-soft">
           <Icon className="size-4 text-accent" aria-hidden />
           <span className="truncate">{label}</span>
-          <span className="ml-auto shrink-0 text-[10px] text-slate-500">
+          <span className="ml-auto shrink-0 text-[10px] text-ink-faint">
             {formatBytes(asset.byteSize)}
           </span>
         </div>
@@ -199,9 +199,9 @@ export function MediaPreview({ asset }: MediaPreviewProps) {
 
   if (kind === "video") {
     return (
-      <div className="max-w-xl overflow-hidden rounded-xl border border-white/8 bg-black/25">
+      <div className="max-w-xl overflow-hidden rounded-xl border border-line bg-field">
         <video controls src={url} className="max-h-96 w-full bg-black" preload="metadata" />
-        <div className="flex items-center gap-2 px-3 py-2 text-[11px] text-slate-400">
+        <div className="flex items-center gap-2 px-3 py-2 text-[11px] text-ink-muted">
           <Icon className="size-3.5 text-accent" aria-hidden />
           <span className="truncate">{label}</span>
           <span className="ml-auto shrink-0">{formatBytes(asset.byteSize)}</span>
@@ -212,11 +212,11 @@ export function MediaPreview({ asset }: MediaPreviewProps) {
 
   if (asset.mimeType.toLowerCase() === "application/pdf") {
     return (
-      <div className="overflow-hidden rounded-xl border border-white/8 bg-black/20">
-        <div className="flex items-center gap-2 border-b border-white/8 px-3 py-2 text-xs text-slate-300">
+      <div className="overflow-hidden rounded-xl border border-line bg-field">
+        <div className="flex items-center gap-2 border-b border-line px-3 py-2 text-xs text-ink-soft">
           <Icon className="size-3.5 text-accent" aria-hidden />
           <span className="truncate">{label}</span>
-          <span className="ml-auto shrink-0 text-[10px] text-slate-500">
+          <span className="ml-auto shrink-0 text-[10px] text-ink-faint">
             {formatBytes(asset.byteSize)}
           </span>
         </div>
@@ -227,15 +227,15 @@ export function MediaPreview({ asset }: MediaPreviewProps) {
 
   if (showText && textPreview !== null) {
     return (
-      <div className="overflow-hidden rounded-xl border border-white/8 bg-black/25">
-        <div className="flex items-center gap-2 border-b border-white/8 px-3 py-2 text-xs text-slate-300">
+      <div className="overflow-hidden rounded-xl border border-line bg-code">
+        <div className="flex items-center gap-2 border-b border-line px-3 py-2 text-xs text-ink-soft">
           <Icon className="size-3.5 text-accent" aria-hidden />
           <span className="truncate">{label}</span>
-          <span className="ml-auto shrink-0 text-[10px] text-slate-500">
+          <span className="ml-auto shrink-0 text-[10px] text-ink-faint">
             {formatBytes(asset.byteSize)}
           </span>
         </div>
-        <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-[11px] leading-relaxed text-slate-200">
+        <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-[11px] leading-relaxed text-code-ink">
           {textPreview}
         </pre>
       </div>
@@ -246,16 +246,16 @@ export function MediaPreview({ asset }: MediaPreviewProps) {
     <a
       href={url}
       download={asset.originalFilename ?? undefined}
-      className="flex items-center gap-2.5 rounded-xl border border-white/8 bg-black/20 px-3 py-2.5 text-xs text-slate-200 transition hover:border-accent/40"
+      className="flex items-center gap-2.5 rounded-xl border border-line bg-field px-3 py-2.5 text-xs text-ink-soft transition hover:border-accent/50"
     >
       <Icon className="size-4 shrink-0 text-accent" aria-hidden />
       <div className="min-w-0 flex-1">
         <p className="truncate">{label}</p>
-        <p className="mt-0.5 text-[10px] text-slate-500">
+        <p className="mt-0.5 text-[10px] text-ink-faint">
           {asset.mimeType} · {formatBytes(asset.byteSize)}
         </p>
       </div>
-      <Download className="size-3.5 shrink-0 text-slate-400" aria-hidden />
+      <Download className="size-3.5 shrink-0 text-ink-faint" aria-hidden />
     </a>
   );
 }

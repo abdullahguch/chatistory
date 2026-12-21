@@ -55,14 +55,14 @@ export function VaultPanel({
     <section className="vault-card p-6">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h2 className="text-base font-semibold text-slate-100">
+          <h2 className="text-base font-semibold text-ink-strong">
             {vault ? "Vault connected" : "Open or create a vault"}
           </h2>
-          <p className="mt-1 max-w-xl text-xs leading-relaxed text-slate-400">
+          <p className="mt-1 max-w-xl text-xs leading-relaxed text-ink-muted">
             A vault is a single portable folder containing{" "}
-            <code className="text-slate-300">vault.db</code>,{" "}
-            <code className="text-slate-300">vault.meta.json</code> and an{" "}
-            <code className="text-slate-300">assets/</code> directory. Nothing leaves this
+            <code className="rounded bg-tint px-1 py-0.5 font-mono text-[11px] text-ink-soft">vault.db</code>,{" "}
+            <code className="rounded bg-tint px-1 py-0.5 font-mono text-[11px] text-ink-soft">vault.meta.json</code> and an{" "}
+            <code className="rounded bg-tint px-1 py-0.5 font-mono text-[11px] text-ink-soft">assets/</code> directory. Nothing leaves this
             machine.
           </p>
         </div>
@@ -79,7 +79,7 @@ export function VaultPanel({
           <Metric label="Assets" value={formatCount(vault.assets)} />
           <Metric label="Last opened" value={formatDate(vault.updatedAt)} />
           <div className="sm:col-span-2 lg:col-span-4">
-            <p className="truncate rounded-lg border border-white/8 bg-black/20 px-3 py-2 font-mono text-[11px] text-slate-400">
+            <p className="truncate rounded-lg border border-line bg-field px-3 py-2 font-mono text-[11px] text-ink-muted">
               {vault.root}
             </p>
           </div>
@@ -106,7 +106,7 @@ export function VaultPanel({
         <div className="flex gap-2">
           <button
             type="submit"
-            className="vault-button-ghost"
+            className="vault-button-ghost text-xs"
             disabled={busy || path.trim().length === 0}
           >
             <FolderOpen className="size-4" aria-hidden />
@@ -114,7 +114,7 @@ export function VaultPanel({
           </button>
           <button
             type="button"
-            className="vault-button-primary"
+            className="vault-button-primary text-xs"
             disabled={busy || path.trim().length === 0}
             onClick={() => void onCreate(path.trim())}
           >
@@ -145,7 +145,7 @@ export function VaultPanel({
           </button>
         ) : null}
         {busy ? (
-          <span className="flex items-center gap-1.5 text-xs text-slate-400">
+          <span className="flex items-center gap-1.5 text-xs text-ink-muted">
             <Sparkles className="size-3.5 animate-pulse" aria-hidden />
             Working…
           </span>
@@ -153,7 +153,7 @@ export function VaultPanel({
       </div>
 
       {error ? (
-        <p className="mt-4 flex items-start gap-2 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+        <p className="mt-4 flex items-start gap-2 rounded-xl border border-danger/25 bg-danger/10 px-3 py-2 text-xs text-danger">
           <XCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
           {error}
         </p>
@@ -164,8 +164,8 @@ export function VaultPanel({
           className={cn(
             "mt-4 rounded-xl border px-3 py-2.5 text-xs",
             validation.valid
-              ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-200"
-              : "border-amber-500/25 bg-amber-500/10 text-amber-100",
+              ? "border-ok/25 bg-ok/10 text-ok"
+              : "border-warn/25 bg-warn/10 text-warn",
           )}
         >
           <p className="flex items-center gap-2 font-medium">
@@ -198,9 +198,9 @@ export function VaultPanel({
 
 function Metric({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-xl border border-white/8 bg-white/[0.03] px-3 py-2.5">
-      <p className="text-[10px] uppercase tracking-[0.12em] text-slate-500">{label}</p>
-      <p className="mt-1 truncate text-sm font-semibold text-slate-100">{value}</p>
+    <div className="rounded-xl border border-line bg-tint px-3 py-2.5">
+      <p className="text-[10px] uppercase tracking-[0.12em] text-ink-faint">{label}</p>
+      <p className="mt-1 truncate text-sm font-semibold text-ink-strong">{value}</p>
     </div>
   );
 }

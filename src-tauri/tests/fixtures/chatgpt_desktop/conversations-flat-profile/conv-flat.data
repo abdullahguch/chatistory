@@ -1,0 +1,8 @@
+{
+  "id": "desktop-flat-1",
+  "title": "Flat Desktop Chat",
+  "messages": [
+    { "id": "fm1", "role": "user", "content": "Flat question" },
+    { "id": "fm2", "role": "assistant", "content": { "content_type": "text", "parts": ["Flat answer"] } }
+  ]
+}

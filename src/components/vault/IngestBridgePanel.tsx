@@ -46,11 +46,11 @@ export function IngestBridgePanel({
     <section className="vault-card p-6">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h2 className="flex items-center gap-2 text-base font-semibold text-slate-100">
+          <h2 className="flex items-center gap-2 text-base font-semibold text-ink-strong">
             <RadioTower className="size-4 text-accent" aria-hidden />
             Local ingest bridge
           </h2>
-          <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-400">
+          <p className="mt-1 max-w-2xl text-xs leading-relaxed text-ink-muted">
             The browser extension and local tools post conversations to a loopback-only
             HTTP endpoint. Every request needs the bearer token below; nothing is sent to
             an external server.
@@ -82,11 +82,11 @@ export function IngestBridgePanel({
       {status?.running ? (
         <div className="mt-5 space-y-3">
           <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
-            <div className="rounded-xl border border-white/8 bg-black/20 px-3 py-2">
-              <p className="text-[10px] uppercase tracking-[0.12em] text-slate-500">
+            <div className="rounded-xl border border-line bg-field px-3 py-2">
+              <p className="text-[10px] uppercase tracking-[0.12em] text-ink-faint">
                 Base URL
               </p>
-              <p className="mt-1 truncate font-mono text-xs text-slate-200">
+              <p className="mt-1 truncate font-mono text-xs text-ink">
                 {status.baseUrl}
               </p>
             </div>
@@ -105,11 +105,11 @@ export function IngestBridgePanel({
           </div>
 
           <div className="grid gap-2 sm:grid-cols-[1fr_auto_auto]">
-            <div className="rounded-xl border border-white/8 bg-black/20 px-3 py-2">
-              <p className="text-[10px] uppercase tracking-[0.12em] text-slate-500">
+            <div className="rounded-xl border border-line bg-field px-3 py-2">
+              <p className="text-[10px] uppercase tracking-[0.12em] text-ink-faint">
                 Bearer token
               </p>
-              <p className="mt-1 truncate font-mono text-xs text-slate-200">
+              <p className="mt-1 truncate font-mono text-xs text-ink">
                 {revealed || token.length === 0 ? token || "—" : maskedToken}
               </p>
             </div>
@@ -141,17 +141,17 @@ export function IngestBridgePanel({
             </button>
           </div>
 
-          <p className="text-[11px] leading-relaxed text-slate-500">
-            POST payloads to <code className="text-slate-300">/v1/ingest</code>, upload
-            raw media to <code className="text-slate-300">/v1/ingest/asset</code>, and
-            check connectivity at <code className="text-slate-300">/v1/health</code>.
+          <p className="text-[11px] leading-relaxed text-ink-faint">
+            POST payloads to <code className="rounded bg-tint px-1 py-0.5 font-mono text-[10px] text-ink-soft">/v1/ingest</code>, upload
+            raw media to <code className="rounded bg-tint px-1 py-0.5 font-mono text-[10px] text-ink-soft">/v1/ingest/asset</code>, and
+            check connectivity at <code className="rounded bg-tint px-1 py-0.5 font-mono text-[10px] text-ink-soft">/v1/health</code>.
             {vaultOpen
               ? " A vault is open, so ingestion is ready."
               : " Open a vault to accept conversation ingestion."}
           </p>
         </div>
       ) : (
-        <div className="mt-4 flex items-start gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
+        <div className="mt-4 flex items-start gap-2 rounded-xl border border-warn/25 bg-warn/10 px-3 py-2 text-xs text-warn">
           {loading || !status ? (
             <Loader2 className="mt-0.5 size-3.5 shrink-0 animate-spin" aria-hidden />
           ) : (

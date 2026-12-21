@@ -9,14 +9,14 @@ use chatistory_lib::importers::{import_export, ImportReport};
 use chatistory_lib::ingest::Platform;
 use chatistory_lib::vault::{Vault, VaultHandle};
 use chatistory_lib::watchers::{
-    claude_code, codex, continue_dev, opencode, vscode_agents, WatcherManager, WatcherRoots,
-    WatcherStatusReport,
+    antigravity, chatgpt_desktop, claude_code, claude_desktop, codex, continue_dev, gemini_desktop,
+    opencode, vscode_agents, WatcherManager, WatcherRoots, WatcherStatusReport,
 };
 
 /// Every watcher adapter (`AdapterKind::ALL`): OpenCode, Claude Code, Codex,
-/// Continue.dev, VS Code agents, LM Studio, Jan, Open WebUI, AnythingLLM and
-/// Cursor.
-const WATCHER_ADAPTERS: usize = 10;
+/// Continue.dev, VS Code agents, LM Studio, Jan, Open WebUI, AnythingLLM,
+/// Cursor, Claude Desktop, ChatGPT Desktop, Gemini Desktop and Antigravity.
+const WATCHER_ADAPTERS: usize = 14;
 
 fn fixture_root(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -136,6 +136,34 @@ fn conversation_platforms_and_sources(
                 result.push(row?);
             }
             Ok(result)
+        })
+        .unwrap()
+}
+
+fn conversation_metadata(
+    database: &chatistory_lib::db::Database,
+    external_id: &str,
+) -> serde_json::Value {
+    database
+        .with_connection(|conn| {
+            let raw: String = conn.query_row(
+                "SELECT metadata_json FROM conversations WHERE external_id = ?1",
+                [external_id],
+                |row| row.get(0),
+            )?;
+            Ok(serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({})))
+        })
+        .unwrap()
+}
+
+fn conversation_title(database: &chatistory_lib::db::Database, external_id: &str) -> String {
+    database
+        .with_connection(|conn| {
+            Ok(conn.query_row(
+                "SELECT title FROM conversations WHERE external_id = ?1",
+                [external_id],
+                |row| row.get(0),
+            )?)
         })
         .unwrap()
 }
@@ -763,6 +791,847 @@ fn vscode_agents_falls_back_to_ui_messages_for_old_tasks() {
 }
 
 // ---------------------------------------------------------------------------
+// Claude Desktop watcher adapter
+// ---------------------------------------------------------------------------
+
+#[test]
+fn claude_desktop_fixture_imports_sessions_and_ignores_audit_logs() {
+    let (_directory, vault) = temp_vault();
+    let root = fixture_root("claude_desktop");
+    let scan = claude_desktop::scan_root(&vault, &root);
+
+    assert!(scan.errors.is_empty(), "errors: {:?}", scan.errors);
+    assert_eq!(scan.conversations, 1);
+    assert_eq!(scan.messages, 3);
+
+    let conversations = conversation_platforms_and_sources(vault.db());
+    assert_eq!(
+        conversations,
+        vec![(
+            "claude".to_string(),
+            "desktop_watcher".to_string(),
+            "claude-desktop:cli-session-1".to_string()
+        )]
+    );
+    assert_eq!(
+        conversation_title(vault.db(), "claude-desktop:cli-session-1"),
+        "Desktop Launch Plan"
+    );
+    assert_eq!(
+        conversation_metadata(vault.db(), "claude-desktop:cli-session-1")["origin"],
+        "claude_desktop"
+    );
+
+    let messages = messages_by_external_id(vault.db());
+    assert_eq!(messages.len(), 3);
+    assert!(messages["du-1"].contains("Create a launch checklist"));
+    assert!(messages["da-1"].contains("Here is the checklist."));
+    assert!(messages["da-1"].contains("**Tool call: Write**"));
+    assert!(messages["da-1"].contains("\"path\": \"plan.md\""));
+    assert!(messages["dt-1"].contains("File written"));
+    assert_eq!(
+        thinking_for(vault.db(), "da-1").as_deref(),
+        Some("Outline the steps.")
+    );
+    assert!(!messages.values().any(|text| text.contains("audit noise")));
+
+    let roles = roles_by_external_id(vault.db());
+    assert_eq!(roles["du-1"], "user");
+    assert_eq!(roles["da-1"], "assistant");
+    assert_eq!(roles["dt-1"], "tool");
+
+    let parents = parents_by_external_id(vault.db());
+    assert_eq!(parents["du-1"], None);
+    assert_eq!(parents["da-1"].as_deref(), Some("du-1"));
+    assert_eq!(parents["dt-1"].as_deref(), Some("da-1"));
+
+    let workspace: Option<String> = vault
+        .db()
+        .with_connection(|conn| {
+            Ok(conn.query_row(
+                "SELECT workspace_path FROM conversations WHERE external_id = 'claude-desktop:cli-session-1'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(workspace.as_deref(), Some("/Users/demo/DesktopProject"));
+
+    let again = claude_desktop::scan_root(&vault, &root);
+    assert_eq!(again.conversations, 1);
+    let stats = vault.db().stats().unwrap();
+    assert_eq!(stats.conversations, 1);
+    assert_eq!(stats.messages, 3);
+}
+
+#[test]
+fn claude_desktop_reads_claude_code_sessions_and_namespaces_subagents() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let root = directory.path().join("Claude");
+    let session = root
+        .join("claude-code-sessions")
+        .join("account")
+        .join("session-9");
+    let project = session.join(".claude/projects/-Users-demo-app");
+    fs::create_dir_all(project.join("subagents")).unwrap();
+
+    let write_log = |path: &Path, uuid: &str, text: &str| {
+        let line = serde_json::json!({
+            "type": "user",
+            "uuid": uuid,
+            "timestamp": "2025-07-01T12:00:00Z",
+            "cwd": "/Users/demo/app",
+            "message": { "role": "user", "content": text }
+        });
+        fs::write(path, format!("{}\n", serde_json::to_string(&line).unwrap())).unwrap();
+    };
+    write_log(
+        &project.join("code-live.jsonl"),
+        "main-1",
+        "Main desktop session",
+    );
+    write_log(
+        &project.join("subagents/research.jsonl"),
+        "sub-1",
+        "Subagent desktop session",
+    );
+    // A stray JSONL outside the session storage directories must be ignored.
+    fs::write(root.join("other.jsonl"), "{}\n").unwrap();
+
+    let (_vault_dir, vault) = temp_vault();
+    let scan = claude_desktop::scan_root(&vault, &root);
+    assert!(scan.errors.is_empty(), "errors: {:?}", scan.errors);
+    assert_eq!(scan.conversations, 2);
+    assert_eq!(scan.messages, 2);
+
+    let conversations = conversation_platforms_and_sources(vault.db());
+    let ids: Vec<&str> = conversations.iter().map(|(_, _, id)| id.as_str()).collect();
+    assert!(ids.contains(&"claude-desktop:code-live"), "ids: {ids:?}");
+    assert!(
+        ids.iter()
+            .any(|id| id.starts_with("claude-desktop:") && id.ends_with("subagents/research.jsonl")),
+        "ids: {ids:?}"
+    );
+    assert!(conversations
+        .iter()
+        .all(|(platform, source, _)| platform == "claude" && source == "desktop_watcher"));
+
+    let messages = messages_by_external_id(vault.db());
+    assert_eq!(messages["main-1"], "Main desktop session");
+    assert_eq!(messages["sub-1"], "Subagent desktop session");
+}
+
+#[test]
+fn claude_desktop_isolates_malformed_files() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let root = directory.path().join("Claude");
+    let logs = root
+        .join("local-agent-mode-sessions")
+        .join("session-bad")
+        .join(".claude/projects/project");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(logs.join("broken.jsonl"), "not-json\n{}\n").unwrap();
+    fs::write(
+        logs.join("good.jsonl"),
+        "{\"type\":\"user\",\"uuid\":\"good-1\",\"timestamp\":\"2025-07-01T12:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"Still imported\"}}\n",
+    )
+    .unwrap();
+
+    let (_vault_dir, vault) = temp_vault();
+    let scan = claude_desktop::scan_root(&vault, &root);
+    assert_eq!(scan.conversations, 1);
+    assert_eq!(scan.errors.len(), 1, "errors: {:?}", scan.errors);
+    assert_eq!(vault.db().stats().unwrap().messages, 1);
+}
+
+// ---------------------------------------------------------------------------
+// ChatGPT Desktop watcher adapter
+// ---------------------------------------------------------------------------
+
+#[test]
+fn chatgpt_desktop_fixture_imports_plaintext_profiles_and_flat_messages() {
+    let (_directory, vault) = temp_vault();
+    let root = fixture_root("chatgpt_desktop");
+    let scan = chatgpt_desktop::scan_root(&vault, &root);
+
+    assert!(scan.errors.is_empty(), "errors: {:?}", scan.errors);
+    assert_eq!(scan.conversations, 2);
+    assert_eq!(scan.messages, 5);
+
+    let conversations = conversation_platforms_and_sources(vault.db());
+    assert_eq!(
+        conversations,
+        vec![
+            (
+                "chatgpt".to_string(),
+                "desktop_watcher".to_string(),
+                "desktop-conv-1".to_string()
+            ),
+            (
+                "chatgpt".to_string(),
+                "desktop_watcher".to_string(),
+                "desktop-flat-1".to_string()
+            ),
+        ]
+    );
+    assert_eq!(
+        conversation_title(vault.db(), "desktop-conv-1"),
+        "Desktop Architecture"
+    );
+    assert_eq!(
+        conversation_title(vault.db(), "desktop-flat-1"),
+        "Flat Desktop Chat"
+    );
+    for external_id in ["desktop-conv-1", "desktop-flat-1"] {
+        let metadata = conversation_metadata(vault.db(), external_id);
+        assert_eq!(
+            metadata["origin"], "chatgpt_desktop",
+            "metadata: {metadata}"
+        );
+    }
+
+    let messages = messages_by_external_id(vault.db());
+    assert_eq!(messages.len(), 5);
+    assert_eq!(messages["m1"], "Design a sync strategy");
+    assert_eq!(messages["m2"], "Use a local queue.");
+    assert_eq!(messages["m3"], "Branch alternative answer.");
+    assert_eq!(messages["fm1"], "Flat question");
+    assert_eq!(messages["fm2"], "Flat answer");
+
+    let roles = roles_by_external_id(vault.db());
+    assert_eq!(roles["m1"], "user");
+    assert_eq!(roles["m2"], "assistant");
+    assert_eq!(roles["m3"], "assistant");
+    assert_eq!(roles["fm1"], "user");
+    assert_eq!(roles["fm2"], "assistant");
+
+    let parents = parents_by_external_id(vault.db());
+    assert_eq!(parents["m1"], None);
+    assert_eq!(parents["m2"].as_deref(), Some("m1"));
+    // The regenerated answer is a sibling branch, not a linear append.
+    assert_eq!(parents["m3"].as_deref(), Some("m1"));
+    assert_eq!(parents["fm1"], None);
+    assert_eq!(parents["fm2"].as_deref(), Some("fm1"));
+
+    let again = chatgpt_desktop::scan_root(&vault, &root);
+    assert_eq!(again.conversations, 2);
+    let stats = vault.db().stats().unwrap();
+    assert_eq!(stats.conversations, 2);
+    assert_eq!(stats.messages, 5);
+}
+
+#[test]
+fn chatgpt_desktop_detects_only_conversation_files_within_profiles() {
+    let root = Path::new("/tmp/chatgpt");
+    assert!(chatgpt_desktop::is_relevant(
+        root,
+        &root.join("conversations-abc/conv.json")
+    ));
+    assert!(chatgpt_desktop::is_relevant(
+        root,
+        &root.join("conversations-v2-abc/conv.data")
+    ));
+    assert!(!chatgpt_desktop::is_relevant(
+        root,
+        &root.join("conversations-abc/notes.txt")
+    ));
+    assert!(!chatgpt_desktop::is_relevant(
+        root,
+        &root.join("other/conv.json")
+    ));
+}
+
+fn seal_chatgpt_fixture(plaintext: &[u8], key: &[u8; 32], nonce: [u8; 12]) -> Vec<u8> {
+    use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
+    let unbound = UnboundKey::new(&AES_256_GCM, key).unwrap();
+    let sealing = LessSafeKey::new(unbound);
+    let mut in_out = plaintext.to_vec();
+    let nonce_value = Nonce::assume_unique_for_key(nonce);
+    sealing
+        .seal_in_place_append_tag(nonce_value, Aad::empty(), &mut in_out)
+        .unwrap();
+    let mut sealed = nonce.to_vec();
+    sealed.extend_from_slice(&in_out);
+    sealed
+}
+
+#[test]
+fn chatgpt_desktop_decrypts_v2_v3_profiles_with_supplied_key() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let root = directory.path().join("com.openai.chat");
+    let key = [17u8; 32];
+    let plaintext = br#"{
+      "id": "encrypted-conv-1",
+      "title": "Encrypted Desktop Chat",
+      "mapping": {
+        "n1": {
+          "id": "n1", "parent": null,
+          "message": {
+            "id": "e1", "author": { "role": "user" }, "create_time": 1750000000.0,
+            "content": { "content_type": "text", "parts": ["Secret local question"] }
+          }
+        },
+        "n2": {
+          "id": "n2", "parent": "n1",
+          "message": {
+            "id": "e2", "author": { "role": "assistant" }, "create_time": 1750000001.0,
+            "content": { "content_type": "text", "parts": ["Secret local answer"] }
+          }
+        }
+      }
+    }"#;
+    for (profile, suffix) in [
+        ("conversations-v2-abc", "v2"),
+        ("conversations-v3-abc", "v3"),
+    ] {
+        let dir = root.join(profile);
+        fs::create_dir_all(&dir).unwrap();
+        let body = String::from_utf8(plaintext.to_vec())
+            .unwrap()
+            .replace("encrypted-conv-1", &format!("encrypted-conv-{suffix}"))
+            .replace("\"e1\"", &format!("\"e1-{suffix}\""))
+            .replace("\"e2\"", &format!("\"e2-{suffix}\""));
+        let sealed = seal_chatgpt_fixture(body.as_bytes(), &key, [4u8; 12]);
+        fs::write(dir.join(format!("{profile}.data")), sealed).unwrap();
+    }
+
+    let (_vault_dir, vault) = temp_vault();
+    // Without a key the encrypted files are skipped with actionable guidance.
+    let missing = chatgpt_desktop::scan_root_with_key(&vault, &root, None);
+    assert_eq!(missing.conversations, 0);
+    assert_eq!(missing.messages, 0);
+    assert_eq!(missing.errors.len(), 1, "errors: {:?}", missing.errors);
+    assert!(missing.errors[0].contains("CHATGPT_ENCRYPTION_KEY"));
+    assert!(missing.errors[0].contains("encrypted"));
+
+    // A wrong key reports decryption failures and ingests nothing.
+    let wrong_key = [99u8; 32];
+    let wrong = chatgpt_desktop::scan_root_with_key(&vault, &root, Some(&wrong_key));
+    assert_eq!(wrong.conversations, 0);
+    assert_eq!(wrong.messages, 0);
+    assert_eq!(wrong.errors.len(), 2, "errors: {:?}", wrong.errors);
+    assert!(wrong.errors.iter().all(|error| error.contains("decrypt")));
+
+    let scan = chatgpt_desktop::scan_root_with_key(&vault, &root, Some(&key));
+    assert!(scan.errors.is_empty(), "errors: {:?}", scan.errors);
+    assert_eq!(scan.conversations, 2);
+    assert_eq!(scan.messages, 4);
+    let conversations = conversation_platforms_and_sources(vault.db());
+    assert!(conversations
+        .iter()
+        .all(|(platform, source, _)| { platform == "chatgpt" && source == "desktop_watcher" }));
+    let messages = messages_by_external_id(vault.db());
+    assert_eq!(messages["e1-v2"], "Secret local question");
+    assert_eq!(messages["e2-v2"], "Secret local answer");
+    assert_eq!(messages["e1-v3"], "Secret local question");
+    assert_eq!(messages["e2-v3"], "Secret local answer");
+
+    // Re-ingesting with a new vault instance is idempotent.
+    let (_second_dir, second_vault) = temp_vault();
+    let again = chatgpt_desktop::scan_root_with_key(&second_vault, &root, Some(&key));
+    assert_eq!(again.conversations, 2);
+    let stats = second_vault.db().stats().unwrap();
+    assert_eq!(stats.conversations, 2);
+    assert_eq!(stats.messages, 4);
+}
+
+#[test]
+fn chatgpt_desktop_rejects_encrypted_garbage_and_non_profile_files() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let root = directory.path().join("com.openai.chat");
+    let encrypted = root.join("conversations-v2-abc");
+    fs::create_dir_all(&encrypted).unwrap();
+    fs::write(encrypted.join("short.data"), [1u8; 8]).unwrap();
+
+    let key = [1u8; 32];
+    let (_vault_dir, vault) = temp_vault();
+    let scan = chatgpt_desktop::scan_root_with_key(&vault, &root, Some(&key));
+    assert_eq!(scan.conversations, 0);
+    assert_eq!(scan.errors.len(), 1, "errors: {:?}", scan.errors);
+    assert!(
+        scan.errors[0].contains("too short"),
+        "errors: {:?}",
+        scan.errors
+    );
+
+    let stray = root.join("other/conversation.json");
+    fs::create_dir_all(stray.parent().unwrap()).unwrap();
+    fs::write(&stray, "{}").unwrap();
+    assert!(!chatgpt_desktop::is_relevant(&root, &stray));
+    let (_plain_dir, plain_vault) = temp_vault();
+    let plain = chatgpt_desktop::ingest_file(&plain_vault, &root, &stray);
+    assert!(plain.is_err());
+    assert_eq!(plain_vault.db().stats().unwrap().conversations, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Antigravity watcher adapter
+// ---------------------------------------------------------------------------
+
+fn write_antigravity_summaries(root: &Path) {
+    let conn = rusqlite::Connection::open(root.join("conversation_summaries.db")).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE conversation_summaries (
+            conversation_id TEXT PRIMARY KEY,
+            title TEXT NOT NULL DEFAULT '',
+            parent_conversation_id TEXT NOT NULL DEFAULT '',
+            agent_name TEXT NOT NULL DEFAULT '',
+            workspace_uris TEXT NOT NULL DEFAULT '',
+            last_modified_time TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT ''
+        );",
+    )
+    .unwrap();
+    let workspace = r#"["file:///Users/demo/My%20Project"]"#;
+    conn.execute(
+        "INSERT INTO conversation_summaries
+         (conversation_id, title, parent_conversation_id, agent_name, workspace_uris, last_modified_time, status)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![
+            "parent-1",
+            "Parent Project",
+            "",
+            "",
+            workspace,
+            "2026-11-23 10:31:36.195188+00:00",
+            "CASCADE_RUN_STATUS_IDLE",
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO conversation_summaries
+         (conversation_id, title, parent_conversation_id, agent_name, workspace_uris, last_modified_time, status)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![
+            "child-1",
+            "",
+            "parent-1",
+            "research",
+            workspace,
+            "2026-11-23 10:32:00.000000+00:00",
+            "CASCADE_RUN_STATUS_IDLE",
+        ],
+    )
+    .unwrap();
+}
+
+fn write_antigravity_transcript(root: &Path, conversation_id: &str, lines: &[String]) -> PathBuf {
+    let logs = root
+        .join("brain")
+        .join(conversation_id)
+        .join(".system_generated/logs");
+    fs::create_dir_all(&logs).unwrap();
+    let path = logs.join("transcript.jsonl");
+    fs::write(&path, lines.join("\n")).unwrap();
+    path
+}
+
+#[test]
+fn antigravity_transcript_imports_metadata_tools_media_and_rewind_branches() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let root = directory.path().join("antigravity");
+    fs::create_dir_all(&root).unwrap();
+    write_antigravity_summaries(&root);
+
+    let generated = root.join("generated.png");
+    fs::write(&generated, b"antigravity-image-bytes").unwrap();
+    let media_line = serde_json::json!({
+        "step_index": 3,
+        "source": "MODEL",
+        "type": "GENERIC",
+        "status": "DONE",
+        "created_at": "2026-11-23T10:15:08Z",
+        "content": "Generated an image.",
+        "media": [
+            { "mime_type": "image/png", "uri": format!("file://{}", generated.display()) },
+            { "mime_type": "image/jpeg", "uri": "file:///does/not/exist.jpg" }
+        ]
+    });
+    let lines: Vec<String> = vec![
+        serde_json::json!({
+            "step_index": 0,
+            "source": "SYSTEM",
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "created_at": "2026-11-23T10:14:59Z",
+            "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] hello\n</SYSTEM_MESSAGE>"
+        })
+        .to_string(),
+        serde_json::json!({
+            "step_index": 1,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-11-23T10:14:59Z",
+            "content": "<USER_REQUEST>\nCheck the codebase.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-11-23T13:14:59+03:00.\n</ADDITIONAL_METADATA>"
+        })
+        .to_string(),
+        serde_json::json!({
+            "step_index": 2,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "model": "gemini-4",
+            "created_at": "2026-11-23T10:15:00Z",
+            "content": "I will inspect the repo.",
+            "thinking": "Look at src.",
+            "tool_calls": [
+                { "name": "view_file", "args": { "Path": "\"src/main.rs\"" } },
+                { "name": "noop" }
+            ]
+        })
+        .to_string(),
+        serde_json::to_string(&media_line).unwrap(),
+        serde_json::json!({
+            "step_index": 4,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-11-23T10:16:00Z",
+            "content": "Try another branch"
+        })
+        .to_string(),
+        serde_json::json!({
+            "step_index": 5,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-11-23T10:16:01Z",
+            "content": "Original step five"
+        })
+        .to_string(),
+        serde_json::json!({
+            "step_index": 6,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-11-23T10:16:02Z",
+            "content": "Original follow-up"
+        })
+        .to_string(),
+        // The user rewound the chat; the replacement branch restarts at step 5
+        // and is appended after the original steps 5-6.
+        serde_json::json!({
+            "step_index": 5,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-11-23T10:17:00Z",
+            "content": "Rewound step five"
+        })
+        .to_string(),
+        serde_json::json!({
+            "step_index": 6,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-11-23T10:17:01Z",
+            "content": "Rewound follow-up"
+        })
+        .to_string(),
+        serde_json::json!({
+            "step_index": 7,
+            "source": "SYSTEM",
+            "type": "ERROR_MESSAGE",
+            "status": "DONE",
+            "created_at": "2026-11-23T10:17:02Z",
+            "error": "API error (attempt 1): unexpected EOF"
+        })
+        .to_string(),
+        "this line is not json".to_string(),
+        String::new(),
+    ];
+    let transcript = write_antigravity_transcript(&root, "parent-1", &lines);
+    // The expanded duplicate transcript must not be ingested twice.
+    fs::write(
+        transcript.with_file_name("transcript_full.jsonl"),
+        serde_json::json!({
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "content": "duplicate full transcript entry"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let child_lines = vec![
+        serde_json::json!({
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-11-23T10:32:00Z",
+            "content": "Research this"
+        })
+        .to_string(),
+        serde_json::json!({
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-11-23T10:32:01Z",
+            "content": "Research done."
+        })
+        .to_string(),
+    ];
+    write_antigravity_transcript(&root, "child-1", &child_lines);
+
+    let (_vault_dir, vault) = temp_vault();
+    let scan = antigravity::scan_root(&vault, &root);
+    assert!(scan.errors.is_empty(), "errors: {:?}", scan.errors);
+    assert_eq!(scan.conversations, 2);
+    assert_eq!(scan.messages, 12);
+
+    let conversations = conversation_platforms_and_sources(vault.db());
+    assert_eq!(
+        conversations,
+        vec![
+            (
+                "gemini".to_string(),
+                "desktop_watcher".to_string(),
+                "antigravity:child-1".to_string()
+            ),
+            (
+                "gemini".to_string(),
+                "desktop_watcher".to_string(),
+                "antigravity:parent-1".to_string()
+            ),
+        ]
+    );
+    assert_eq!(
+        conversation_title(vault.db(), "antigravity:parent-1"),
+        "Parent Project"
+    );
+    // A child subagent with an empty summary title uses its first user prompt.
+    assert_eq!(
+        conversation_title(vault.db(), "antigravity:child-1"),
+        "Research this"
+    );
+
+    let parent_meta = conversation_metadata(vault.db(), "antigravity:parent-1");
+    assert_eq!(parent_meta["origin"], "antigravity");
+    assert_eq!(parent_meta["conversation_id"], "parent-1");
+    assert_eq!(parent_meta["summary_status"], "CASCADE_RUN_STATUS_IDLE");
+    assert_eq!(
+        parent_meta["workspace_uris"][0],
+        "file:///Users/demo/My%20Project"
+    );
+
+    let child_meta = conversation_metadata(vault.db(), "antigravity:child-1");
+    assert_eq!(child_meta["origin"], "antigravity");
+    assert_eq!(child_meta["agent_name"], "research");
+    assert_eq!(child_meta["parent_conversation_id"], "parent-1");
+
+    let (workspace, model): (Option<String>, Option<String>) = vault
+        .db()
+        .with_connection(|conn| {
+            Ok(conn.query_row(
+                "SELECT workspace_path, model_slug FROM conversations
+                 WHERE external_id = 'antigravity:parent-1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(workspace.as_deref(), Some("/Users/demo/My Project"));
+    assert_eq!(model.as_deref(), Some("gemini-4"));
+
+    let messages = messages_by_external_id(vault.db());
+    assert_eq!(messages.len(), 12);
+    let system = &messages["antigravity:parent-1:step-0"];
+    assert!(system.contains("[Message] hello"), "system: {system}");
+    assert!(!system.contains("not actually sent by the user"));
+
+    let user = &messages["antigravity:parent-1:step-1"];
+    assert_eq!(user, "Check the codebase.");
+    assert!(!user.contains("<ADDITIONAL_METADATA>"));
+    assert!(!user.contains("<USER_REQUEST>"));
+
+    let planner = &messages["antigravity:parent-1:step-2"];
+    assert!(planner.contains("I will inspect the repo."));
+    assert!(planner.contains("**Tool call: view_file**"));
+    assert!(planner.contains("\"Path\": \"src/main.rs\""));
+    assert!(planner.contains("**Tool call: noop**"));
+    assert!(planner.contains("{}"));
+    assert_eq!(
+        thinking_for(vault.db(), "antigravity:parent-1:step-2").as_deref(),
+        Some("Look at src.")
+    );
+    assert_eq!(
+        messages["antigravity:parent-1:step-3"],
+        "Generated an image."
+    );
+    assert!(!messages
+        .values()
+        .any(|text| text.contains("duplicate full transcript entry")));
+    assert!(!messages
+        .values()
+        .any(|text| text.contains("<SYSTEM_MESSAGE>")));
+
+    let roles = roles_by_external_id(vault.db());
+    assert_eq!(roles["antigravity:parent-1:step-0"], "system");
+    assert_eq!(roles["antigravity:parent-1:step-1"], "user");
+    assert_eq!(roles["antigravity:parent-1:step-2"], "assistant");
+    assert_eq!(roles["antigravity:parent-1:step-3"], "assistant");
+    assert_eq!(roles["antigravity:parent-1:step-7"], "system");
+    assert_eq!(
+        messages["antigravity:parent-1:step-7"],
+        "API error (attempt 1): unexpected EOF"
+    );
+
+    let parents = parents_by_external_id(vault.db());
+    assert_eq!(parents["antigravity:parent-1:step-0"], None);
+    assert_eq!(
+        parents["antigravity:parent-1:step-1"].as_deref(),
+        Some("antigravity:parent-1:step-0")
+    );
+    assert_eq!(
+        parents["antigravity:parent-1:step-6"].as_deref(),
+        Some("antigravity:parent-1:step-5")
+    );
+    // The rewound branch forks from step 4 while the original step 5 stays
+    // attached to step 4 as well.
+    assert_eq!(
+        parents["antigravity:parent-1:step-5"].as_deref(),
+        Some("antigravity:parent-1:step-4")
+    );
+    assert_eq!(
+        messages["antigravity:parent-1:step-5-2"],
+        "Rewound step five"
+    );
+    assert_eq!(
+        parents["antigravity:parent-1:step-5-2"].as_deref(),
+        Some("antigravity:parent-1:step-4")
+    );
+    assert_eq!(
+        parents["antigravity:parent-1:step-6-2"].as_deref(),
+        Some("antigravity:parent-1:step-5-2")
+    );
+    assert_eq!(
+        parents["antigravity:parent-1:step-7"].as_deref(),
+        Some("antigravity:parent-1:step-6-2")
+    );
+    assert_eq!(roles["antigravity:parent-1:step-5-2"], "assistant");
+
+    let assets = asset_rows(vault.db());
+    assert_eq!(assets.len(), 1, "assets: {assets:?}");
+    assert_eq!(assets[0].2, "completed");
+    assert_eq!(
+        fs::read(vault.root().join(&assets[0].0)).unwrap(),
+        b"antigravity-image-bytes"
+    );
+    let mime: String = vault
+        .db()
+        .with_connection(|conn| {
+            Ok(conn.query_row("SELECT mime_type FROM assets", [], |row| row.get(0))?)
+        })
+        .unwrap();
+    assert_eq!(mime, "image/png");
+
+    let again = antigravity::scan_root(&vault, &root);
+    assert_eq!(again.conversations, 2);
+    let stats = vault.db().stats().unwrap();
+    assert_eq!(stats.conversations, 2);
+    assert_eq!(stats.messages, 12);
+    assert_eq!(stats.assets, 1);
+}
+
+#[test]
+fn antigravity_child_title_falls_back_to_parent_and_agent() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let root = directory.path().join("antigravity");
+    fs::create_dir_all(&root).unwrap();
+    write_antigravity_summaries(&root);
+    let child_lines = vec![serde_json::json!({
+        "step_index": 0,
+        "source": "SYSTEM",
+        "type": "SYSTEM_MESSAGE",
+        "status": "DONE",
+        "created_at": "2026-11-23T10:32:00Z",
+        "content": "Background maintenance"
+    })
+    .to_string()];
+    write_antigravity_transcript(&root, "child-1", &child_lines);
+
+    let (_vault_dir, vault) = temp_vault();
+    let scan = antigravity::scan_root(&vault, &root);
+    assert!(scan.errors.is_empty(), "errors: {:?}", scan.errors);
+    assert_eq!(scan.conversations, 1);
+    assert_eq!(
+        conversation_title(vault.db(), "antigravity:child-1"),
+        "Parent Project (research)"
+    );
+}
+
+#[test]
+fn antigravity_uses_transcript_full_only_when_transcript_is_missing() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let root = directory.path().join("antigravity");
+    let logs = root
+        .join("brain")
+        .join("full-only")
+        .join(".system_generated/logs");
+    fs::create_dir_all(&logs).unwrap();
+    let line = serde_json::json!({
+        "step_index": 1,
+        "source": "USER_EXPLICIT",
+        "type": "USER_INPUT",
+        "created_at": "2026-11-23T10:00:00Z",
+        "content": "Only the expanded transcript exists"
+    });
+    fs::write(logs.join("transcript_full.jsonl"), format!("{line}\n")).unwrap();
+
+    let (_vault_dir, vault) = temp_vault();
+    let scan = antigravity::scan_root(&vault, &root);
+    assert!(scan.errors.is_empty(), "errors: {:?}", scan.errors);
+    assert_eq!(scan.conversations, 1);
+    let messages = messages_by_external_id(vault.db());
+    assert_eq!(
+        messages["antigravity:full-only:step-1"],
+        "Only the expanded transcript exists"
+    );
+    assert_eq!(
+        conversation_title(vault.db(), "antigravity:full-only"),
+        "Only the expanded transcript exists"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Gemini Desktop detector
+// ---------------------------------------------------------------------------
+
+#[test]
+fn gemini_desktop_reports_encrypted_cache_without_ingesting() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let root = directory.path().join("com.google.GeminiMacOS");
+    let user = root.join("Gemini/user1");
+    fs::create_dir_all(&user).unwrap();
+    let store = user.join("ChatInfo2.store");
+    fs::write(&store, b"encrypted-cache").unwrap();
+    fs::write(user.join("ChatInfo2.store-wal"), b"wal").unwrap();
+
+    assert!(!gemini_desktop::is_relevant(&root, &store));
+
+    let (_vault_dir, vault) = temp_vault();
+    let scan = gemini_desktop::scan_root(&vault, &root);
+    assert_eq!(scan.conversations, 0);
+    assert_eq!(scan.messages, 0);
+    assert_eq!(scan.errors.len(), 1, "errors: {:?}", scan.errors);
+    let error = &scan.errors[0];
+    assert!(error.contains("ChatInfo2.store"), "error: {error}");
+    assert!(error.contains("/Applications/Gemini.app"), "error: {error}");
+    assert!(error.contains("encrypted"), "error: {error}");
+
+    assert_eq!(
+        gemini_desktop::ingest_file(&vault, &root, &store).unwrap(),
+        (0, 0)
+    );
+    assert_eq!(vault.db().stats().unwrap().conversations, 0);
+    assert_eq!(vault.db().stats().unwrap().messages, 0);
+}
+
+// ---------------------------------------------------------------------------
 // Real notify watcher manager
 // ---------------------------------------------------------------------------
 
@@ -927,6 +1796,182 @@ fn watcher_manager_reports_missing_roots_and_stops_cleanly() {
     assert!(status
         .iter()
         .all(|watcher| !watcher.running && watcher.last_error.is_some()));
+    manager.stop();
+}
+
+#[test]
+fn watcher_manager_picks_up_new_desktop_app_sessions_live() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let claude_root = directory.path().join("Claude");
+    let chatgpt_root = directory.path().join("com.openai.chat");
+    let gemini_root = directory.path().join("com.google.GeminiMacOS");
+    let antigravity_root = directory.path().join("antigravity");
+    copy_dir(&fixture_root("claude_desktop"), &claude_root);
+    copy_dir(&fixture_root("chatgpt_desktop"), &chatgpt_root);
+
+    let initial_antigravity = vec![serde_json::json!({
+        "step_index": 0,
+        "source": "USER_EXPLICIT",
+        "type": "USER_INPUT",
+        "created_at": "2026-11-23T10:00:00Z",
+        "content": "Initial Antigravity prompt"
+    })
+    .to_string()];
+    write_antigravity_transcript(&antigravity_root, "initial-1", &initial_antigravity);
+
+    let gemini_user = gemini_root.join("Gemini/user1");
+    fs::create_dir_all(&gemini_user).unwrap();
+    fs::write(gemini_user.join("ChatInfo2.store"), b"encrypted-cache").unwrap();
+
+    let vault = Vault::create(directory.path().join("vault")).expect("create vault");
+    let handle = VaultHandle::new();
+    handle.replace(vault).expect("install vault");
+    let roots = WatcherRoots::custom(None, None)
+        .with_claude_desktop(Some(claude_root.clone()))
+        .with_chatgpt_desktop(Some(chatgpt_root.clone()))
+        .with_gemini_desktop(Some(gemini_root.clone()))
+        .with_antigravity(Some(antigravity_root.clone()));
+
+    let manager = WatcherManager::start(handle.clone(), roots);
+
+    let initial = wait_for(Duration::from_secs(10), || {
+        handle
+            .with_vault(|vault| Ok(vault.db().stats()?.conversations >= 4))
+            .unwrap_or(false)
+    });
+    if !initial {
+        let status = WatcherStatusReport {
+            watchers: manager.status(),
+            error: None,
+        };
+        panic!(
+            "initial desktop scan did not finish: {}",
+            summarize_status(&status)
+        );
+    }
+
+    // Gemini Desktop's encrypted cache must surface as a persistent warning
+    // rather than being silently ignored or crashing the watcher.
+    let gemini_warned = wait_for(Duration::from_secs(5), || {
+        manager.status().iter().any(|watcher| {
+            watcher.adapter == "gemini_desktop"
+                && watcher.running
+                && watcher
+                    .last_error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("ChatInfo2.store"))
+        })
+    });
+    assert!(gemini_warned, "status: {:?}", manager.status());
+
+    // Write brand-new sessions for every desktop adapter while the app runs.
+    let claude_session = claude_root.join(
+        "local-agent-mode-sessions/live-folder/.claude/projects/-Users-demo-live/live-cli.jsonl",
+    );
+    fs::create_dir_all(claude_session.parent().unwrap()).unwrap();
+    let claude_line = serde_json::json!({
+        "type": "user",
+        "uuid": "live-cd-1",
+        "timestamp": "2025-07-02T12:00:00Z",
+        "message": { "role": "user", "content": "Live Claude Desktop question" }
+    });
+    fs::write(&claude_session, format!("{claude_line}\n")).unwrap();
+
+    let chatgpt_profile = chatgpt_root.join("conversations-live");
+    fs::create_dir_all(&chatgpt_profile).unwrap();
+    let chatgpt_value = serde_json::json!({
+        "id": "desktop-live-1",
+        "title": "Live ChatGPT Desktop",
+        "mapping": {
+            "n1": {
+                "id": "n1",
+                "parent": null,
+                "message": {
+                    "id": "u-live-1",
+                    "author": { "role": "user" },
+                    "create_time": 1750001000.0,
+                    "content": { "content_type": "text", "parts": ["Live ChatGPT Desktop question"] }
+                }
+            }
+        }
+    });
+    fs::write(
+        chatgpt_profile.join("conv-live.json"),
+        serde_json::to_vec(&chatgpt_value).unwrap(),
+    )
+    .unwrap();
+
+    let live_antigravity = vec![serde_json::json!({
+        "step_index": 0,
+        "source": "USER_EXPLICIT",
+        "type": "USER_INPUT",
+        "created_at": "2026-11-23T10:01:00Z",
+        "content": "Live Antigravity prompt"
+    })
+    .to_string()];
+    write_antigravity_transcript(&antigravity_root, "live-1", &live_antigravity);
+
+    let live_seen = wait_for(Duration::from_secs(10), || {
+        handle
+            .with_vault(|vault| Ok(vault.db().stats()?.conversations >= 7))
+            .unwrap_or(false)
+    });
+    if !live_seen {
+        let status = WatcherStatusReport {
+            watchers: manager.status(),
+            error: None,
+        };
+        let conversations = handle
+            .with_vault(|vault| Ok(conversation_platforms_and_sources(vault.db())))
+            .unwrap();
+        panic!(
+            "live desktop sessions were not ingested: {} conversations={conversations:?}",
+            summarize_status(&status)
+        );
+    }
+
+    let conversations = handle
+        .with_vault(|vault| Ok(conversation_platforms_and_sources(vault.db())))
+        .unwrap();
+    let ids: Vec<&str> = conversations
+        .iter()
+        .map(|(_, _, external_id)| external_id.as_str())
+        .collect();
+    for expected in [
+        "claude-desktop:cli-session-1",
+        "claude-desktop:live-cli",
+        "desktop-conv-1",
+        "desktop-flat-1",
+        "desktop-live-1",
+        "antigravity:initial-1",
+        "antigravity:live-1",
+    ] {
+        assert!(ids.contains(&expected), "missing {expected}: {ids:?}");
+    }
+    assert!(
+        conversations
+            .iter()
+            .all(|(_, source, _)| source == "desktop_watcher"),
+        "conversations: {conversations:?}"
+    );
+
+    let messages = handle
+        .with_vault(|vault| Ok(messages_by_external_id(vault.db())))
+        .unwrap();
+    assert_eq!(messages["live-cd-1"], "Live Claude Desktop question");
+    assert_eq!(messages["u-live-1"], "Live ChatGPT Desktop question");
+    assert_eq!(
+        messages["antigravity:live-1:step-0"],
+        "Live Antigravity prompt"
+    );
+    assert!(manager.status().iter().any(|watcher| {
+        watcher.adapter == "gemini_desktop"
+            && watcher
+                .last_error
+                .as_deref()
+                .is_some_and(|error| error.contains("ChatInfo2.store"))
+    }));
+
     manager.stop();
 }
 

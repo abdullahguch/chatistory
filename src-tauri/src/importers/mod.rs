@@ -9,7 +9,7 @@
 mod aider;
 mod anythingllm;
 mod chatbox;
-mod chatgpt;
+pub(crate) mod chatgpt;
 mod cherry_studio;
 mod claude;
 mod continue_dev;

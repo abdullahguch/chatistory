@@ -227,21 +227,21 @@ export function VaultPage() {
 
   const overlay = panel ? (
     <div
-      className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-black/65 p-4 backdrop-blur-sm sm:items-center sm:p-8"
+      className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-black/60 p-4 backdrop-blur-sm sm:items-center sm:p-8"
       role="dialog"
       aria-modal="true"
       aria-label={PANEL_TITLES[panel]}
       onClick={() => setPanel(null)}
     >
       <div
-        className="relative w-full max-w-4xl rounded-2xl border border-white/10 bg-vault-950 p-4 shadow-2xl sm:p-5"
+        className="relative w-full max-w-4xl rounded-2xl border border-line bg-surface p-4 shadow-2xl sm:p-5"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="mb-3 flex items-center justify-between gap-3 px-1">
-          <h2 className="text-sm font-semibold text-slate-100">{PANEL_TITLES[panel]}</h2>
+          <h2 className="text-sm font-semibold text-ink-strong">{PANEL_TITLES[panel]}</h2>
           <button
             type="button"
-            className="grid size-8 place-items-center rounded-lg border border-white/10 bg-white/[0.04] text-slate-300 transition hover:bg-white/10"
+            className="grid size-8 place-items-center rounded-lg border border-line bg-tint text-ink-muted transition hover:bg-tint-hover hover:text-ink-strong"
             onClick={() => setPanel(null)}
             aria-label="Close panel"
           >
@@ -329,13 +329,13 @@ export function VaultPage() {
                   <DatabaseZap className="size-3.5" aria-hidden />
                   Local-first archive
                 </p>
-                <h1 className="mt-1.5 text-2xl font-semibold tracking-tight text-slate-50">
+                <h1 className="mt-1.5 text-2xl font-semibold tracking-tight text-ink-strong">
                   Your local AI archive
                 </h1>
-                <p className="mt-1 text-xs text-slate-400">
+                <p className="mt-1 text-xs text-ink-muted">
                   Portable SQLite storage, tree-aware conversations, FTS5 search, a
                   loopback-only ingest bridge, local watchers and portable{" "}
-                  <code className="text-slate-300">.aivault</code> export/merge.
+                  <code className="rounded bg-tint px-1 py-0.5 font-mono text-[11px] text-ink-soft">.aivault</code> export/merge.
                 </p>
               </div>
             </header>
